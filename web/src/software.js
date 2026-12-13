@@ -1,0 +1,190 @@
+// Canvas fallback for browsers that cannot allocate a WebGL 2 context.
+// Use the same three.js scene, camera, transforms and texture bytes. Lighting
+// is per vertex and the depth buffer stores reciprocal camera distance.
+import * as T from 'three'
+
+const stride=8 // camera x, y, distance, u, v, red, green, blue
+const srgb=x=>Math.round(255*new T.Color(x,x,x).convertLinearToSRGB().r)
+const linear=Float32Array.from({length:256},(_,i)=>new T.Color(i*0x010101).r)
+const display=Uint8ClampedArray.from({length:4096},(_,i)=>{
+  const x=i/512
+  return srgb(Math.min(1,x*(2.51*x+.03)/(x*(2.43*x+.59)+.14)))
+})
+const encode=x=>display[Math.min(4095,Math.max(0,x*512|0))]
+
+// Downsample once per texture. Select a level using the projected area of
+// each triangle to keep distant repeating tiles from flickering in motion.
+const pyramids=new WeakMap()
+function mip(map,level) {
+  if(!level) return map.image
+  if(!pyramids.has(map)) pyramids.set(map,[map.image])
+  const levels=pyramids.get(map)
+  while(levels.length<=level && levels.at(-1).width>1) {
+    const source=levels.at(-1),width=source.width/2
+    const data=new Uint8Array(width*width*4),src=source.data
+    for(let y=0;y<width;y++) for(let x=0;x<width;x++) {
+      const j=(y*width+x)*4,i=8*(y*source.width+x),below=i+4*source.width
+      for(let c=0;c<3;c++)
+        data[j+c]=(src[i+c]+src[i+c+4]+src[below+c]+src[below+c+4]+2)>>2
+    }
+    levels.push({data,width})
+  }
+  return levels[Math.min(level,levels.length-1)]
+}
+
+export function softwareRenderer(canvas) {
+  const context=canvas.getContext('2d',{alpha:false})
+  if(!context) throw Error('Could not start WebGL 2 or Canvas 2D. Close other graphics tabs and reload.')
+  const info={render:{triangles:0}}
+  const frustum=new T.Frustum(),matrix=new T.Matrix4(),normal=new T.Matrix3()
+  const pos=new T.Vector3(),dir=new T.Vector3(),lights=[]
+  let width,height,buffer,depth,ratio=1,near,far,fx,fy,fog
+  let vertices=new Float32Array(0)
+  const clip=new Float32Array(4*stride)
+
+  function resize(w,h) {
+    width=canvas.width=Math.max(1,Math.floor(w*ratio))
+    height=canvas.height=Math.max(1,Math.floor(h*ratio))
+    buffer=context.createImageData(width,height)
+    depth=new Float32Array(width*height)
+  }
+
+  // Project after clipping. Store attributes divided by distance so that
+  // interpolation stays perspective correct across large wall triangles.
+  function project(a,i) {
+    const q=1/a[i+2]
+    a[i]=width*.5+a[i]*fx*q
+    a[i+1]=height*.5-a[i+1]*fy*q
+    a[i+2]=q
+    for(let k=3;k<stride;k++) a[i+k]*=q
+  }
+  function triangle(a,i,j,k,mat) {
+    const x=a[i],y=a[i+1],bx=a[j],by=a[j+1],cx=a[k],cy=a[k+1]
+    const x0=Math.max(0,Math.ceil(Math.min(x,bx,cx)-.5)),x1=Math.min(width-1,Math.floor(Math.max(x,bx,cx)-.5))
+    const y0=Math.max(0,Math.ceil(Math.min(y,by,cy)-.5)),y1=Math.min(height-1,Math.floor(Math.max(y,by,cy)-.5))
+    if(x0>x1||y0>y1) return
+    const area=(bx-x)*(cy-y)-(by-y)*(cx-x)
+    if(Math.abs(area)<1e-6) return
+    info.render.triangles++
+    const dx=(by-cy)/area,dy=(cx-bx)/area,ex=(cy-y)/area,ey=(x-cx)/area
+    const map=mat.map,out=buffer.data
+    let img=map?.image
+    if(map?.generateMipmaps) {
+      const s=a[i+3]/a[i+2],t=a[i+4]/a[i+2]
+      const uvArea=(a[j+3]/a[j+2]-s)*(a[k+4]/a[k+2]-t)-(a[k+3]/a[k+2]-s)*(a[j+4]/a[j+2]-t)
+      const footprint=Math.abs(uvArea/area)*(map.repeat.x*img.width)**2
+      if(footprint>2) img=mip(map,Math.round(.5*Math.log2(footprint)))
+    }
+    const tex=img?.data
+    const size=img?.width||1,scale=size*(map?.repeat.x??1)
+    for(let py=y0;py<=y1;py++) {
+      let u=dx*(x0+.5-cx)+dy*(py+.5-cy),v=ex*(x0+.5-cx)+ey*(py+.5-cy)
+      for(let px=x0;px<=x1;px++,u+=dx,v+=ex) {
+        const w=1-u-v
+        if(u<0||v<0||w<0) continue
+        if(mat.wireframe&&Math.min(u,v,w)>.025) continue
+        const q=u*a[i+2]+v*a[j+2]+w*a[k+2],p=py*width+px
+        if(q<=depth[p]||q<1/far) continue
+        depth[p]=q
+        const z=1/q
+        let t=0
+        if(tex) {
+          const tx=Math.floor((u*a[i+3]+v*a[j+3]+w*a[k+3])*scale*z)&(size-1)
+          const ty=Math.floor((u*a[i+4]+v*a[j+4]+w*a[k+4])*scale*z)&(size-1)
+          t=(ty*size+tx)*4
+        }
+        const fade=mat.fog?Math.exp(-fog*fog*z*z):1
+        for(let c=0;c<3;c++) {
+          const light=(u*a[i+5+c]+v*a[j+5+c]+w*a[k+5+c])*z
+          const value=tex?tex[t+c]:255
+          const lit=mat.toneMapped?encode(linear[value]*light):value
+          out[4*p+c]=lit*fade+(17+7*c)*(1-fade)
+        }
+      }
+    }
+  }
+
+  function clipped(a,i,j,k,mat) {
+    let count=0,prev=k
+    for(const curr of [i,j,k]) {
+      const z=a[curr+2],old=a[prev+2]
+      if((z<near)!==(old<near)) {
+        const t=(near-old)/(z-old)
+        for(let h=0;h<stride;h++) clip[count+h]=a[prev+h]+t*(a[curr+h]-a[prev+h])
+        count+=stride
+      }
+      if(z>=near) {
+        clip.set(a.subarray(curr,curr+stride),count)
+        count+=stride
+      }
+      prev=curr
+    }
+    for(let h=0;h<count;h+=stride) project(clip,h)
+    if(count>=3*stride) triangle(clip,0,stride,2*stride,mat)
+    if(count===4*stride) triangle(clip,0,2*stride,3*stride,mat)
+  }
+
+  function render(scene,camera) {
+    scene.updateMatrixWorld()
+    camera.updateMatrixWorld()
+    near=camera.near
+    far=camera.far
+    fx=width*.5*camera.projectionMatrix.elements[0]
+    fy=height*.5*camera.projectionMatrix.elements[5]
+    fog=scene.fog?.density||0
+    frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
+    depth.fill(0)
+    info.render.triangles=0
+    const bg=scene.background.getHex(),out=buffer.data
+    for(let p=0;p<out.length;p+=4) {
+      out[p]=bg>>16;out[p+1]=bg>>8&255;out[p+2]=bg&255;out[p+3]=255
+    }
+    lights.length=0
+    scene.traverseVisible(obj=>{
+      if(obj.isPointLight) lights.push({pos:obj.position.clone().applyMatrix4(camera.matrixWorldInverse),light:obj})
+    })
+    scene.traverseVisible(obj=>{
+      if(!obj.isMesh||obj.isInstancedMesh||!frustum.intersectsObject(obj)) return
+      const geo=obj.geometry,mat=obj.material,{position,uv,normal:n,color}=geo.attributes
+      const length=position.count*stride
+      if(vertices.length<length*2) vertices=new Float32Array(length*2)
+      const a=vertices
+      matrix.multiplyMatrices(camera.matrixWorldInverse,obj.matrixWorld)
+      normal.getNormalMatrix(matrix)
+      // Keep the unprojected copy only for triangles crossing the near plane.
+      const raw=vertices.subarray(length,length*2)
+      let crosses=false
+      for(let v=0,i=0;v<position.count;v++,i+=stride) {
+        pos.fromBufferAttribute(position,v).applyMatrix4(matrix)
+        a[i]=pos.x;a[i+1]=pos.y;a[i+2]=-pos.z
+        if(-pos.z<near) crosses=true
+        a[i+3]=uv?.getX(v)||0;a[i+4]=uv?.getY(v)||0
+        dir.fromBufferAttribute(n,v).applyNormalMatrix(normal)
+        let r=.16,g=.16,b=.17
+        for(const {pos:l,light} of lights) {
+          const x=l.x-pos.x,y=l.y-pos.y,z=l.z-pos.z,d=Math.hypot(x,y,z)
+          if(d>=light.distance) continue
+          const amount=Math.abs(x*dir.x+y*dir.y+z*dir.z)/Math.max(.01,d)
+            *light.intensity*(1-(d/light.distance)**4)**2/(Math.PI*Math.max(.25,d**light.decay))
+          r+=amount*light.color.r;g+=amount*light.color.g;b+=amount*light.color.b
+        }
+        const glow=mat.emissiveIntensity||0
+        a[i+5]=mat.color.r*(glow+r*(color?.getX(v)??1))
+        a[i+6]=mat.color.g*(glow+g*(color?.getY(v)??1))
+        a[i+7]=mat.color.b*(glow+b*(color?.getZ(v)??1))
+      }
+      if(crosses) raw.set(a.subarray(0,length))
+      for(let i=0;i<length;i+=stride) if(a[i+2]>=near) project(a,i)
+      const idx=geo.index?.array
+      for(let t=0;t<(idx?.length??position.count);t+=3) {
+        const i=(idx?idx[t]:t)*stride,j=(idx?idx[t+1]:t+1)*stride,k=(idx?idx[t+2]:t+2)*stride
+        if(crosses&&(raw[i+2]<near||raw[j+2]<near||raw[k+2]<near)) {
+          if(raw[i+2]>=near||raw[j+2]>=near||raw[k+2]>=near) clipped(raw,i,j,k,mat)
+        } else triangle(a,i,j,k,mat)
+      }
+    })
+    context.putImageData(buffer,0,0)
+  }
+  return {info,render,setPixelRatio(r){ratio=r},setSize:resize,
+    setAnimationLoop(draw){function loop(t){draw(t);requestAnimationFrame(loop)}requestAnimationFrame(loop)}}
+}

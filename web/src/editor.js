@@ -56,7 +56,7 @@ function error(e) {
   $('loading').hidden=true
   console.error(e)
 }
-function frame({game,playing,clock,triangles}) {
+function frame({game,playing,clock,triangles,cpu}) {
   for(const {id,volume} of game.sounds.splice(0)) if(playing&&clips.has(id)) {
     const source=context.createBufferSource(),gain=context.createGain()
     source.buffer=clips.get(id)
@@ -67,7 +67,8 @@ function frame({game,playing,clock,triangles}) {
   document.body.classList.toggle('playing',playing)
   document.body.classList.toggle('hurt',playing && game.hurt>0)
   $('play').textContent=playing?'■ Stop':'▶ Play'
-  $('stats').textContent=triangles.toLocaleString('en-US')+' triangles'
+  $('stats').textContent=triangles.toLocaleString('en-US')+' triangles'+(cpu?' · CPU':'')
+  $('stats').title=cpu?'Canvas 2D fallback. Enable WebGL 2 for full rendering.':'WebGL 2'
   $('hint').textContent=playing?'WASD move · Mouse or arrows look · Click or F fire · E use · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
   $('hud').hidden=!playing
   if(playing) $('hud').textContent=game.ended?game.ended+' · R to restart':

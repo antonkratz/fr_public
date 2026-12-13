@@ -1,12 +1,13 @@
 import * as T from 'three'
 import {OrbitControls} from './OrbitControls.js'
 import {mergeGeometries} from './BufferGeometryUtils.js'
-import {bitmapReader} from './bitmap.js'
+import {bitmapReader,materialMap} from './bitmap.js'
 import {createGame,direction,tick,fire} from './game.js'
 import {pose,updateScripts} from './runtime.js'
 import {effects} from './effects.js'
 import {compositor} from './post.js'
 import {animate} from './animation.js'
+import {softwareRenderer} from './software.js'
 
 const V = T.Vector3
 const flip = v => new V(v.x,v.y,-v.z)
@@ -15,32 +16,40 @@ const tau = Math.PI*2
 
 function surfaces(doc,report) {
   const stores=(doc.library||doc).names
-  const read = bitmapReader(doc,64,report)
+  const size=128
+  const read = bitmapReader(doc,size,report)
   const cache = new Map()
+  function texture(data,width,repeat,space) {
+    const map=new T.DataTexture(data,width,width)
+    map.wrapS=map.wrapT=T.RepeatWrapping
+    map.magFilter=T.LinearFilter
+    map.minFilter=T.LinearMipmapLinearFilter
+    map.generateMipmaps=true
+    map.repeat.setScalar(repeat)
+    map.colorSpace=space
+    map.needsUpdate=true
+    return map
+  }
   return key=>{
     if(cache.has(key)) return cache.get(key)
     const custom = typeof key==='object'
     let op = custom?key:stores.get(key)
     for(let i=0;i<20 && op && op.code!==0xd0 && !custom;i++)
       op = op.code===1?stores.get(op.links[0]):op.inputs[0]
-    const tex = custom?op.inputs[1]:stores.get(op?.links[0])
+    const tex = custom?(op.inputs[1] && {data:read(op.inputs[1]),width:size,repeat:op.f[2]}):
+      op?.code===0xd0&&materialMap(op,stores,read,size)
     const glow = custom?op.f[1]:(key?.includes('glow')?1.5:0)
     const color = new T.Color(custom?op.u[0]&0xffffff:glow?0xffbb79:tex?0xffffff:0x87909c)
     const mat = new T.MeshPhongMaterial({color,side:T.DoubleSide,shininess:24,specular:0x262320,
       emissive:color,emissiveIntensity:glow})
     if(tex) {
-      const data = read(tex)
-      const map = new T.DataTexture(data,64,64)
-      map.wrapS = map.wrapT = T.RepeatWrapping
-      map.magFilter = T.LinearFilter
-      map.minFilter = T.LinearMipmapLinearFilter
-      map.generateMipmaps=true
-      map.repeat.setScalar(custom?op.f[2]:1)
-      map.colorSpace = T.SRGBColorSpace
-      map.needsUpdate = true
-      mat.map=map
-      mat.bumpMap=map
-      mat.bumpScale=.03
+      mat.map=texture(tex.data,tex.width,tex.repeat,T.SRGBColorSpace)
+      const normal=!custom&&stores.get(op.links[4])
+      if(normal) {
+        mat.normalMap=texture(read(normal),size,1,T.NoColorSpace)
+        mat.normalScale.set(.65,.65)
+      }
+      if(glow) mat.emissiveMap=mat.map
     }
     cache.set(key,mat)
     return mat
@@ -69,10 +78,24 @@ function batches(items,material) {
 }
 
 export function viewport(canvas,onFrame) {
-  const renderer = new T.WebGLRenderer({canvas,antialias:false})
-  const gl=renderer.getContext()
-  const debug=gl.getExtension('WEBGL_debug_renderer_info')
-  const software=debug && /llvmpipe|swiftshader|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
+  let gl,renderer
+  if(new URLSearchParams(location.search).get('renderer')!=='cpu') {
+    try {
+      gl=canvas.getContext('webgl2',{alpha:false,antialias:false,failIfMajorPerformanceCaveat:false})
+      if(gl) renderer=new T.WebGLRenderer({canvas,context:gl})
+    } catch(error) {
+      console.warn('WebGL 2 initialization failed. Switching to Canvas 2D.',error)
+      const replacement=canvas.cloneNode(false)
+      canvas.replaceWith(replacement)
+      canvas=replacement
+      gl=null
+    }
+  }
+  if(!renderer) renderer=softwareRenderer(canvas)
+  canvas.dataset.renderer=gl?'webgl2':'cpu'
+  const gpu=gl?.getParameter(gl.RENDERER)
+  const debug=gpu==='WebKit WebGL'&&gl.getExtension('WEBGL_debug_renderer_info')
+  const software=!gl||/llvmpipe|swiftshader|software/i.test(debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):gpu)
   renderer.outputColorSpace = T.SRGBColorSpace
   renderer.toneMapping=T.ACESFilmicToneMapping
   renderer.toneMappingExposure=.8
@@ -110,7 +133,11 @@ export function viewport(canvas,onFrame) {
     const assets = new Set()
     scene.traverse(obj=>{
       if(obj.geometry) assets.add(obj.geometry)
-      if(obj.material) { assets.add(obj.material); if(obj.material.map) assets.add(obj.material.map) }
+      if(obj.material) {
+        assets.add(obj.material)
+        if(obj.material.map) assets.add(obj.material.map)
+        if(obj.material.normalMap) assets.add(obj.material.normalMap)
+      }
     })
     for(const a of assets) a.dispose()
     keys.clear()
@@ -118,7 +145,8 @@ export function viewport(canvas,onFrame) {
   function show(doc,result,preview) {
     clear()
     level=result
-    post=level.post?compositor(renderer,level):null
+    post=gl&&level.post?compositor(renderer,level):null
+    if(!gl) level.skipped.add('Canvas 2D uses simplified lighting and omits postprocessing and particle effects')
     scene=new T.Scene()
     scene.background=new T.Color(0x111720)
     scene.fog=new T.FogExp2(0x111720,.019)
@@ -150,7 +178,7 @@ export function viewport(canvas,onFrame) {
       const map=new T.DataTexture(data,256,256)
       map.colorSpace=T.SRGBColorSpace
       map.needsUpdate=true
-      scene.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshBasicMaterial({map,side:T.DoubleSide})))
+      scene.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshBasicMaterial({map,side:T.DoubleSide,toneMapped:false,fog:false})))
     } else {
       world.add(batches(result.items,material))
       for(const item of result.items) {
@@ -185,7 +213,7 @@ export function viewport(canvas,onFrame) {
     torch=new T.PointLight(0xffe2c4,6,15,1)
     rim=new T.DirectionalLight(0xfff2dc,1.8)
     rim.position.set(3,8,4)
-    scene.add(torch,rim,new T.HemisphereLight(0xc7ddff,0xb07a6b,doc.custom?1.15:.65))
+    scene.add(torch,rim,new T.HemisphereLight(0xc7ddff,0xb07a6b,doc.custom?1.15:.95))
     clock=0
     reset(result.spawns[0])
   }
@@ -296,24 +324,24 @@ export function viewport(canvas,onFrame) {
       const p=lights[i]
       l.position.copy(p.pos)
       l.color.setHex(p.light)
-      l.intensity=p.power*74
+      l.intensity=p.power*42
       l.distance=p.range
       l.decay=1.6
     })
     torch.position.copy(eye)
-    torch.intensity=game.flash ? 24 : 5
+    torch.intensity=game.flash ? 12 : 2.5
     rim.intensity=level.rooms.length ? .38 : 1.9
     scene.fog.density=playing?.022:.002
     camera.far=playing?85:2000
     camera.updateProjectionMatrix()
     if(post) post.draw(scene,camera,game.time)
     else renderer.render(scene,camera)
-    onFrame({game,playing,clock,triangles:renderer.info.render.triangles})
+    onFrame({game,playing,clock,triangles:renderer.info.render.triangles,cpu:!gl})
   }
   new ResizeObserver(()=>{
     const {clientWidth:w,clientHeight:h}=canvas
     if(!w||!h) return
-    const pixelBudget=software?440000:3000000
+    const pixelBudget=!gl?190000:software?440000:3000000
     renderer.setPixelRatio(Math.min(Math.sqrt(pixelBudget/(w*h)),1.6,devicePixelRatio))
     renderer.setSize(w,h,false)
     camera.aspect=w/h

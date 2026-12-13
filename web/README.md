@@ -12,10 +12,12 @@ npm ci
 npm start
 ```
 
-Open [the editor](http://127.0.0.1:5173/) or [the player](http://127.0.0.1:5173/?play). Use a browser with WebGL 2 enabled. On this openSUSE Tumbleweed aarch64 machine both Firefox and Chromium rendered through Mesa on an X display. Headless WebGL initialization failed. If the default Chromium configuration fails, this command selects Mesa through ANGLE on X11.
+Open [the editor](http://127.0.0.1:5173/) or [the player](http://127.0.0.1:5173/player.html). Both use WebGL 2 when available. If the browser cannot create a WebGL context, the player automatically draws the same three.js scene using Canvas 2D. The triangle counter shows **CPU** in this mode. The fallback uses lower resolution, simplified lighting and no particle or postprocessing passes. It can be slower on complex scenes. To force it, open [the CPU player](http://127.0.0.1:5173/player.html?renderer=cpu).
+
+To try Mesa through ANGLE on X11, close Chromium first so that it picks up the launch flags.
 
 ```sh
-LIBGL_ALWAYS_SOFTWARE=1 chromium --use-gl=angle --use-angle=gl --ozone-platform=x11 http://127.0.0.1:5173/
+LIBGL_ALWAYS_SOFTWARE=1 chromium --use-gl=angle --use-angle=gl --ozone-platform=x11 http://127.0.0.1:5173/player.html
 ```
 
 These commands run from `web/`.

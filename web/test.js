@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync,readdirSync} from 'node:fs'
-import {Vector3} from 'three'
+import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Color} from 'three'
 import {readWerk} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
 import {fromStore,template,projectDoc,extendClasses} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
-import {bitmapReader} from './src/bitmap.js'
+import {bitmapReader,materialMap} from './src/bitmap.js'
+import {softwareRenderer} from './src/software.js'
 
 const source='../werkkzeug3_kkrieger/data/'
 const read=name=>Uint8Array.from(readFileSync(source+name)).buffer
@@ -236,6 +237,60 @@ test('mesh face selections, extrusion and the shared image graph',()=>{
   assert.equal(scene.post.inputs[0],scene.post.inputs[1].inputs[0])
   assert.equal(bounds(scene.items).max.y,1)
   assert.equal(scene.items[0].geo.index.count,60)
+})
+
+test('flat bump inputs, HSV and the contrast curve match the Werk operators',()=>{
+  const d=projectDoc({version:1,nodes:[
+    {name:'base',code:0x21,values:[7,7,0xff804020],inputs:[]},
+    {name:'flat',code:0x2e,values:[1,0],inputs:['base']},
+    {name:'normal',code:0x2e,values:[1,1],inputs:['base']},
+    {name:'bump',code:0x30,values:[2,.5,.5,.5,0,.5,0xffffffff,0xffffffff,1,1,1,0xffffffff,4,1],inputs:['base','flat']},
+    {name:'gray',code:0x2b,values:[0,0,1,1],inputs:['base']},
+    {name:'contrast',code:0x2b,values:[0,1,2,1],inputs:['base']}
+  ]},classes)
+  const read=bitmapReader(d,8)
+  const pixel=name=>Array.from(read(d.names.get(name)).slice(0,3))
+  assert.deepEqual(pixel('flat'),[128,128,128])
+  assert.deepEqual(pixel('normal'),[128,128,255])
+  assert.deepEqual(pixel('bump'),pixel('base'))
+  assert.deepEqual(pixel('gray'),[128,128,128])
+  assert.deepEqual(pixel('contrast'),[16,1,0])
+})
+
+test('corridor brick and tile layers preserve contrast without white clipping',()=>{
+  const read=bitmapReader(doc,128)
+  for(const name of ['mat.bricks.big02','mat.fliesen03']) {
+    const mat=doc.names.get(name)
+    const {data,width,repeat}=materialMap(mat,doc.names,read,128)
+    assert.equal(repeat,name==='mat.bricks.big02'?.125:.25)
+    assert.equal(data.length,width*width*4)
+    const red=data.filter((_,i)=>!(i%4))
+    const avg=red.reduce((a,b)=>a+b)/red.length
+    assert.ok(avg>20&&avg<155,name+' mean '+avg)
+    assert.ok(red.some(x=>x>avg+20)&&red.some(x=>x<avg-20))
+    assert.ok(red.filter(x=>x===255).length<red.length*.02)
+  }
+})
+
+test('Canvas fallback clips at the near plane and depth tests in either draw order',()=>{
+  let pixels
+  const context={createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),putImageData:img=>{pixels=img.data}}
+  const renderer=softwareRenderer({getContext:()=>context})
+  renderer.setSize(64,64)
+  const scene=new Scene(),camera=new PerspectiveCamera(70,1,.1,20)
+  scene.background=new Color(0)
+  const plane=color=>new Mesh(new PlaneGeometry(2,2),new MeshBasicMaterial({color}))
+  const red=plane(0xff0000),blue=plane(0x0000ff)
+  red.position.z=-.4
+  red.rotation.y=.8
+  blue.position.z=-2
+  scene.add(red,blue)
+  for(let i=0;i<2;i++) {
+    renderer.render(scene,camera)
+    const center=4*(32*64+32)
+    assert.ok(pixels[center]>0&&pixels[center+2]===0)
+    scene.children.reverse()
+  }
 })
 
 test('animated demo reuses the bitmap and repeats the fin',()=>{

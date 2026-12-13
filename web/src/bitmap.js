@@ -4,6 +4,47 @@ const sat = x => Math.max(0,Math.min(1,x))
 const mix = (x,y,t) => x+(y-x)*t
 const channel = (u,c) => (u>>(16-8*c))&255
 const tau = Math.PI*2
+
+// Bake the legacy material combiner in its original byte color space.
+// Extend the tile period when a detail layer repeats less often than the base.
+export function materialMap(op,stores,read,n) {
+  const {u,f,links}=op
+  const layers=[]
+  let period=1
+  for(const [word,slot] of [[9,-1],[10,-2],[11,0],[12,1],[15,-3],[16,-4],[17,2],[18,3]]) {
+    const mode=(u[word]>>4)&15
+    if(!mode) continue
+    if(slot<0) {
+      layers.push({mode,color:u[27-slot]})
+      continue
+    }
+    const source=stores.get(links[slot])
+    if(!source) continue
+    const scale=(u[4+slot]&0x3000)===0x1000?f[24+slot]:1
+    while(period<8 && !Number.isInteger(scale*period)) period*=2
+    layers.push({mode,scale,pixels:read(source)})
+  }
+  if(!layers.length) {
+    const tex=stores.get(links[0]||links[6])
+    return tex?{data:read(tex),width:n,repeat:1}:null
+  }
+  if(layers.length===1&&layers[0].pixels&&layers[0].mode===1)
+    return {data:layers[0].pixels,width:n,repeat:layers[0].scale}
+  const width=Math.min(512,n*period),data=new Uint8ClampedArray(width*width*4)
+  for(const {mode,scale,pixels,color} of layers) {
+    const step=scale*n*period/width
+    for(let y=0;y<width;y++) for(let x=0;x<width;x++) {
+      const j=4*(y*width+x),k=4*((Math.floor(y*step)&(n-1))*n+(Math.floor(x*step)&(n-1)))
+      for(let c=0;c<3;c++) {
+        const a=data[j+c],b=pixels?pixels[k+c]:channel(color,c)
+        data[j+c]=mode===1?b:mode===2?a+b:mode===3?a-b:
+          mode<=7?a*b*2**(mode-4)/255:mode===8?a+b-a*b/255:mix(a,b,.5)
+      }
+      data[j+3]=255
+    }
+  }
+  return {data,width,repeat:1/period}
+}
 export function hash(x,y,seed) {
   let n = Math.imul(x,374761393)+Math.imul(y,668265263)+Math.imul(seed,1013904223)
   n = Math.imul(n^(n>>>13),1274126177)
@@ -25,7 +66,8 @@ function combine(x,y,mode) {
     case 1: return x-y
     case 2: return x*y/255
     case 3: return (x-y+255)*.5
-    case 5: return x*y/128
+    case 4: return x
+    case 5:
     case 6: return y<128?x*y/128:255-(255-x)*(255-y)/128
     case 8: return x+y-x*y/255
     default: return (x+y)/2
@@ -120,6 +162,41 @@ export function bitmapReader(doc,n,skipped=new Set()) {
       const x = hash(i,0,u[6]), y = hash(i,1,u[6])
       if (!cells.some(([cx,cy])=>(cx-x)**2+(cy-y)**2<f[10]**2)) cells.push([x,y])
     }
+    // Bitmap_HSCB adjusts the transfer curve before converting to HSV.
+    if(code===0x2b) {
+      const lut=Array.from({length:256},(_,i)=>255*f[3]*(i/255)**(f[2]*f[2]))
+      for(let i=0;i<a.length;i+=4) {
+        const r=lut[a[i]],g=lut[a[i+1]],b=lut[a[i+2]]
+        const max=Math.max(r,g,b),d=max-Math.min(r,g,b)
+        const h=!d?0:r===max?(g-b)/d:g===max?2+(b-r)/d:4+(r-g)/d
+        for(let c=0;c<3;c++) {
+          const k=(h+6*(f[0]%1+2)-2*c)%6
+          out[i+c]=max-d*f[1]*sat(Math.min(k,6-k)-1)
+        }
+        out[i+3]=255
+      }
+      return out
+    }
+    // Werk stores the height derivative in the first two words of a BGRA
+    // pixel. Keep XYZ in RGB here for three.js. Mode 0 has no Z component.
+    if(code===0x2e) {
+      const slope=(x,y,dx,dy)=>a[index(x-2*dx,y-2*dy)+2]+3*a[index(x-dx,y-dy)+2]
+        -3*a[index(x,y)+2]-a[index(x+dx,y+dy)+2]
+      const scale=f[0]*n/256
+      for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
+        const i=index(x,y)
+        let dx=Math.max(-128,Math.min(127,scale*slope(x,y,1,0)))
+        let dy=Math.max(-128,Math.min(127,scale*slope(x,y,0,1)))
+        const len=Math.hypot(dx,dy)
+        if((u[1]&1)&&len>127) {dx*=127/len;dy*=127/len}
+        if(u[1]&2) [dx,dy]=[dy,-dx]
+        out[i]=128+dx
+        out[i+1]=128+dy
+        out[i+2]=128+(u[1]&1?Math.sqrt(Math.max(0,127**2-len**2)):0)
+        out[i+3]=255
+      }
+      return out
+    }
     const angle = tau*(code===0x34?f[5]:f[0])
     const cs = Math.cos(angle), sn = Math.sin(angle)
     for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
@@ -132,11 +209,11 @@ export function bitmapReader(doc,n,skipped=new Set()) {
             const size = 2**Math.min(16,u[2]+j)
             let v = noise(X,Y,size,u[5])
             if (u[6]&1) v = Math.abs(v)
-            if (u[6]&2) v = Math.sin(tau*v)
+            if (u[6]&2) v = .5*Math.sin(tau*v)
             t += v*amp
             amp *= f[4]
           }
-          t = sat(t*f[7]+((u[6]&1)?0:.5))**f[8]
+          t = sat((u[6]&1)?t*f[7]:.5+.5*t*f[7])**f[8]
           left = u[9]; right = u[10]
           break
         }
@@ -153,14 +230,14 @@ export function bitmapReader(doc,n,skipped=new Set()) {
           break
         case 0x2d: s = index(x+n*f[0]*(b[i]/127.5-1),y+n*f[0]*(b[i+1]/127.5-1)); break
         case 0x2f: case 0x30: {
-          const ax=Math.cos(f[4]*tau)*Math.cos(f[5]*tau),ay=Math.sin(f[4]*tau)*Math.cos(f[5]*tau),az=Math.sin(f[5]*tau)
-          const x=u[0]===2?ax:f[1]-X,y=u[0]===2?ay:f[2]-Y,z=u[0]===2?az:f[3]
+          const ax=Math.sin(f[4]*tau)*Math.cos(f[5]*Math.PI),ay=Math.cos(f[4]*tau)*Math.cos(f[5]*Math.PI),az=Math.sin(f[5]*Math.PI)
+          const shift=u[0]===0&&az?f[3]/az:0
+          const x=u[0]===2?ax:X+.5-2*f[1]+ax*shift,y=u[0]===2?ay:Y+.5-2*f[2]+ay*shift,z=u[0]===2?az:f[3]
           const len=Math.hypot(x,y,z)||1
-          const nx=inputs[1]?b[i]/127.5-1:0,ny=inputs[1]?b[i+1]/127.5-1:0,nz=inputs[1]?b[i+2]/127.5-1:1
-          const scale=(Math.hypot(nx,ny,nz)||1)
+          const nx=inputs[1]?(b[i]-128)/127:0,ny=inputs[1]?(b[i+1]-128)/127:0,nz=inputs[1]?(b[i+2]-128)/127:1
           const fall=u[0]?1:sat(((ax*x+ay*y+az*z)/len-f[8])/(1-f[8]||1))**f[9]
-          t=sat((x*nx+y*ny+z*nz)/(len*scale))*fall*f[10]
-          if(code===0x30) spec=sat((x*nx+y*ny+(z+len)*nz)/((Math.hypot(x,y,z+len)||1)*scale))**f[12]*fall*f[13]
+          t=(x*nx+y*ny+z*nz)/len*fall*f[10]
+          if(code===0x30) spec=sat((x*nx+y*ny+(z+len)*nz)/(Math.hypot(x,y,z+len)||1))**f[12]*fall*f[13]
           break
         }
         case 0x37: {
@@ -193,24 +270,22 @@ export function bitmapReader(doc,n,skipped=new Set()) {
           case 0x21: v = channel(u[2],c); break
           case 0x22: case 0x32: case 0x34: v = mix(channel(left,c),channel(right,c),t); break
           case 0x23:
-            v = u[0]===3?gray:u[0]===4?255-v:combine(v,channel(u[1],c),[2,0,1,0,0,5][u[0]])
+            v = u[0]===3?gray:u[0]===4?255-v:u[0]===5?v*channel(u[1],c)/16:combine(v,channel(u[1],c),[2,0,1][u[0]])
             break
           case 0x24: for(const other of others) v = combine(v,other[i+c],u[0]); break
           case 0x27: case 0x39: v = mix(v,channel(u[6],c),t); break
-          case 0x2a: v = mix(b[i+c],(others[1]||zero)[i+c],gray/255); break
-          case 0x2b: {
-            const avg=(a[i]+a[i+1]+a[i+2])/3
-            const hue=avg+(v-avg)*cs+(a[i+(c+2)%3]-a[i+(c+1)%3])*sn/Math.sqrt(3)
-            v = 255*f[3]*sat(mix(gray,hue,f[1])/255)**f[2]
+          case 0x2a: {
+            const base=(others[1]||zero)[i+c],layer=b[i+c],w=gray/255
+            v=u[0]===1?base+w*layer:u[0]===2?base-w*layer:mix(base,u[0]===3?base*layer/255:layer,w)
             break
           }
           case 0x2f: case 0x30:
             v=v*(channel(u[7],c)+t*channel(u[6],c))/255+spec*channel(u[11],c)
             break
-          case 0x2e:
-            v = c===2?255:128+f[0]*(a[index(x+(c?0:1),y+c)]-a[index(x-(c?0:1),y-c)])
+          case 0x35:
+            if(u[0]&1) v=gray
+            v = mix(channel(u[1],c),channel(u[2],c),(u[0]&2?255-v:v)/255)
             break
-          case 0x35: v = mix(channel(u[1],c),channel(u[2],c),(u[0]&2?255-v:v)/255); break
           case 0x3b: {
             const x=v/255
             v+=255*((1-x)**2*f[c]+2*x*(1-x)*f[3+c]+x*x*f[6+c])
