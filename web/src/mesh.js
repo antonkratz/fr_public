@@ -56,7 +56,7 @@ export function transfer(items,{u,f}) {
 
 function select(item,{code,u,f}) {
   const {geo,m}=item,p=geo.attributes.position,idx=geo.index.array
-  const center=vector(f,2),size=vector(f,5)
+  const center=vector(f,2),size=vector(f,5).multiplyScalar(.5)
   const vertices=new Uint8Array(item.vertices||p.count)
   const faces=new Uint8Array(item.faces||idx.length/3)
   const hit=new Uint8Array(p.count)
@@ -108,13 +108,34 @@ function topology(item,{code,u,f}) {
     chosen[i/3]=true
     for(let j=i;j<i+3;j++) copies.set(src[j],null)
   }
-  for(const i of copies.keys()) center.add(points[i])
-  center.divideScalar(copies.size||1)
+  // GenMesh::Extrude distributes the transform across all rings. Mode 2
+  // uses the selected surface's average normal, mode 4 a fixed direction.
+  const offset=new V(),scale=new V(1,1,1),rotation=new T.Euler()
+  const local=code===0x90 || !!(u[2]&8)
+  if(local) {
+    for(const i of copies.keys()) center.add(points[i])
+    center.divideScalar(copies.size||1)
+  }
+  if(code===0x9a) {
+    const count=u[3],mode=u[2]&6
+    if(mode===2) {
+      for(const i of copies.keys()) offset.add(at(geo.attributes.normal,i))
+      offset.normalize().multiply(vector(f,4))
+    } else if(mode===4) offset.copy(vector(f,4))
+    offset.divideScalar(count)
+    for(let k=0;k<3;k++) scale.setComponent(k,Math.sign(f[7+k])*Math.abs(f[7+k])**(1/count))
+    rotation.set(...vector(f,10).multiplyScalar(tau/count).toArray(),'ZYX')
+  }
   if(code===0x9a||code===0x90) for(const i of copies.keys()) {
     copies.set(i,points.length)
     const v=points[i].clone().sub(center)
     if(code===0x90) v.multiplyScalar(1-f[2]).addScaledVector(at(geo.attributes.normal,i),f[1])
-    else v.multiply(vector(f,7)).applyEuler(new T.Euler(...vector(f,10).multiplyScalar(tau).toArray(),'ZYX')).add(vector(f,4))
+    else {
+      if((u[2]&6)===0||(u[2]&6)===6)
+        offset.copy(at(geo.attributes.normal,i)).multiply(vector(f,4)).divideScalar(u[3])
+      if(local) v.multiply(scale).applyEuler(rotation).add(offset)
+      else v.add(offset).multiply(scale).applyEuler(rotation)
+    }
     points.push(v.add(center))
     coords.push(coords[i].clone())
     bits.push(bits[i])

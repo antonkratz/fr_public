@@ -35,6 +35,10 @@ Each build replaces generated files in `dist/`. Copy `dist/editor.html` or `dist
 
 ## Play
 
+The default player plays the logo and then the eight camera shots and timed credits from `kkrieger3383.k`. Press Enter, click the scene or choose **Play** to skip to the game. **Intro** replays the sequence. Open [player.html?play](http://127.0.0.1:5173/player.html?play) to start directly at the selected spawn.
+
+The two `monster.collection` entries for `g.robospider` and `g.hellbug` have speed 16 in this project. The browser defaults to speed 1 for those entries, matching the supplied `kkrieger.k`. [Use the project speeds](http://127.0.0.1:5173/player.html?play&speed=project) to compare. Neither mode changes the saved parameters.
+
 Choose a spawn point and press **Play**. Move with WASD, hold left Shift to run, jump with Space and look with the arrow keys. Click the canvas to capture the mouse. Click again or press F to fire. Use 1–8 to select collected equipment and E to use an interactive zone. The starting slot has unlimited ammunition. Some other slots support continuous fire. Use R to restart, **Stop** or Escape to return to the editor, and **Music** to toggle the soundtrack. Sound effects start after a key press or click. The game template ends when you collect the four beacons.
 
 In level 101, aim at the illuminated panels on the first five doors. Allow time for each door to rise. The later doors open on approach. Follow the spiral corridor uphill. Stand on the lift at the center of the last room until it reaches the bottom. Death returns you to the latest active checkpoint. The project has nine selectable spawns. Its checkpoint triggers skip number 3.
@@ -55,7 +59,7 @@ The browser interprets animation expressions, splines, timed events, conditional
 
 The level test in `test.js` walks from spawn 1 through the doors and spiral corridor to the final lift. It disables enemies to isolate navigation. Separate tests cover combat, wave activation, ammunition, checkpoint recovery and collectible timers. A complete playthrough with combat enabled remains unverified.
 
-**Compatibility** lists skipped operators encountered in the current preview. Unsupported nodes generally pass their first input through. A zero count does not imply exact compatibility. The browser approximates subdivision and selection, textures, material passes, lighting, particles, limb motion and collision response. It supports a single viewport source for image effects. Some MinMesh operations, specialist effects and parameter combinations remain unsupported. The player opens the level directly and skips the original menu and demo sequence.
+**Compatibility** lists skipped operators encountered in the current preview. Unsupported nodes generally pass their first input through. A zero count does not imply exact compatibility. The browser approximates subdivision and selection, textures, material passes, lighting, particles, limb motion and collision response. It supports a single viewport source for image effects. Some MinMesh operations, specialist effects and parameter combinations remain unsupported. The player uses the project camera curves and displays the credit text as a browser overlay. It starts the game after the sequence and omits the original menu.
 
 The build does not generate or import `.kx`, build the original Windows executable or reproduce the 96 KB packer. The optional Linux audio tool uses the repository's V2 C++ synth and a sequencer for the supplied `kkrieger6.v2m` and `effekkte_optimized.vfx`. It caches the encoded track and 25 mono clips under `.cache/`. It does not accept arbitrary V2M files.
 

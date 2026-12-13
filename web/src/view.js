@@ -8,6 +8,7 @@ import {effects} from './effects.js'
 import {compositor} from './post.js'
 import {animate} from './animation.js'
 import {softwareRenderer} from './software.js'
+import {introSequence,loadShot} from './intro.js'
 
 const V = T.Vector3
 const flip = v => new V(v.x,v.y,-v.z)
@@ -38,18 +39,32 @@ function surfaces(doc,report) {
       op = op.code===1?stores.get(op.links[0]):op.inputs[0]
     const tex = custom?(op.inputs[1] && {data:read(op.inputs[1]),width:size,repeat:op.f[2]}):
       op?.code===0xd0&&materialMap(op,stores,read,size)
+    // The title's letter planes use separate distorted glyphs as cutout masks.
+    const letter=!custom&&tex&&tex.width===size&&op.links[0]?.match(/^[rt]\.kkrieger\.([krieg]2?)(?:back01)?$/)
+    const glyph=letter&&stores.get('r.kkrieger.'+letter[1])
     const glow = custom?op.f[1]:(key?.includes('glow')?1.5:0)
     const color = new T.Color(custom?op.u[0]&0xffffff:glow?0xffbb79:tex?0xffffff:0x87909c)
     const mat = new T.MeshPhongMaterial({color,side:T.DoubleSide,shininess:24,specular:0x262320,
       emissive:color,emissiveIntensity:glow})
     if(tex) {
+      if(glyph) {
+        const mask=read(glyph),pixels=tex.data.slice()
+        for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+          const i=(y*size+x)*4,j=(y*size+size-1-x)*4
+          for(let c=0;c<3;c++) pixels[i+c]=Math.max(115-c*18,tex.data[j+c])
+          pixels[i+3]=mask[j]
+        }
+        tex.data=pixels
+        mat.alphaTest=.45
+        mat.emissiveIntensity=1.25
+      }
       mat.map=texture(tex.data,tex.width,tex.repeat,T.SRGBColorSpace)
       const normal=!custom&&stores.get(op.links[4])
       if(normal) {
         mat.normalMap=texture(read(normal),size,1,T.NoColorSpace)
         mat.normalScale.set(.65,.65)
       }
-      if(glow) mat.emissiveMap=mat.map
+      if(glow||glyph) mat.emissiveMap=mat.map
     }
     cache.set(key,mat)
     return mat
@@ -78,6 +93,7 @@ function batches(items,material) {
 }
 
 export function viewport(canvas,onFrame) {
+  const gameOptions={projectSpeeds:new URLSearchParams(location.search).get('speed')==='project'}
   let gl,renderer
   if(new URLSearchParams(location.search).get('renderer')!=='cpu') {
     try {
@@ -126,10 +142,15 @@ export function viewport(canvas,onFrame) {
     })
   }
   let playing=false, clock=0, paused=false, last=0, dirty=true, bitmap=false
-  function clear() {
-    if (!scene) return
-    post?.dispose()
-    caption?.remove()
+  let sequence,intro
+  function clearShot() {
+    if(intro?.scene) disposeScene(intro.scene)
+  }
+  function endIntro() {
+    clearShot()
+    intro=null
+  }
+  function disposeScene(scene) {
     const assets = new Set()
     scene.traverse(obj=>{
       if(obj.geometry) assets.add(obj.geometry)
@@ -140,11 +161,19 @@ export function viewport(canvas,onFrame) {
       }
     })
     for(const a of assets) a.dispose()
+  }
+  function clear() {
+    endIntro()
+    if (!scene) return
+    post?.dispose()
+    caption?.remove()
+    disposeScene(scene)
     keys.clear()
   }
   function show(doc,result,preview) {
     clear()
     level=result
+    sequence=result.campaign&&!doc.custom&&introSequence(doc)
     post=gl&&level.post?compositor(renderer,level):null
     if(!gl) level.skipped.add('Canvas 2D uses simplified lighting and omits postprocessing and particle effects')
     scene=new T.Scene()
@@ -218,7 +247,8 @@ export function viewport(canvas,onFrame) {
     reset(result.spawns[0])
   }
   function reset(spawn,fit=true) {
-    game=createGame(level,spawn||{position:new V(0,1.7,-6),yaw:0})
+    endIntro()
+    game=createGame(level,spawn||{position:new V(0,1.7,-6),yaw:0},gameOptions)
     sync(game.nodes,stageNodes)
     playing=false
     camera.fov=70
@@ -248,6 +278,7 @@ export function viewport(canvas,onFrame) {
     canvas.focus()
   }
   function stop() {
+    if(intro) return reset(intro.spawn,false)
     if(!playing) return
     playing=false
     orbit.target.copy(camera.position).addScaledVector(flip(direction(game)),6)
@@ -256,9 +287,53 @@ export function viewport(canvas,onFrame) {
     if(document.pointerLockElement===canvas) document.exitPointerLock()
     dirty=true
   }
+  function startIntro(spawn) {
+    if(!sequence) return play(spawn)
+    stop()
+    keys.clear()
+    orbit.enabled=false
+    intro={spawn}
+    canvas.focus()
+  }
+  function drawIntro(time) {
+    intro.start??=time
+    const seconds=(time-intro.start)/1000,beat=seconds*sequence.bpm/60
+    const shot=sequence.shots.find(s=>s.start<=beat&&beat<s.stop)
+    if(!shot) return play(intro.spawn)
+    if(shot!==intro.shot) {
+      clearShot()
+      let data
+      try {
+        data=loadShot(sequence,shot)
+      } catch(error) {
+        console.warn('Could not load intro shot',shot.event.name,error)
+      }
+      if(!data) return play(intro.spawn)
+      const stage=new T.Scene()
+      stage.background=new T.Color(0x080a0f)
+      const objects=batches(data.items,material)
+      objects.scale.z=-1
+      stage.add(objects,new T.HemisphereLight(0xfff4e4,0x938391,1.2))
+      for(const item of data.items) if(item.light!==undefined) {
+        const light=new T.PointLight(item.light,item.power*42,item.range,1.6)
+        light.position.copy(flip(place(item.m)))
+        stage.add(light)
+      }
+      Object.assign(intro,{shot,scene:stage,frame:data.frame})
+    }
+    const {pose:f,zoom,text,opacity}=intro.frame(beat)
+    camera.position.set(f[6],f[7],-f[8])
+    camera.rotation.set(-tau*f[3],-tau*f[4],tau*f[5],'ZYX')
+    camera.fov=360/Math.PI*Math.atan(1/(zoom||1))
+    camera.far=2000
+    camera.updateProjectionMatrix()
+    renderer.render(intro.scene,camera)
+    onFrame({game,playing:false,intro:{text,opacity},clock:seconds,triangles:renderer.info.render.triangles,cpu:!gl})
+  }
   function draw(time) {
     const dt=Math.min(.15,(time-last)/1000)
     last=time
+    if(intro) return drawIntro(time)
     if(!scene || (!dirty && !playing && (paused || !(motions.length+pickups.length+stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
     dirty=false
     if(!paused) clock+=dt
@@ -350,6 +425,10 @@ export function viewport(canvas,onFrame) {
   renderer.setAnimationLoop(draw)
   orbit.addEventListener('change',()=>{dirty=true})
   window.addEventListener('keydown',e=>{
+    if(intro&&['Enter','Space','Escape'].includes(e.code)&&e.target===canvas) {
+      e.preventDefault()
+      return play(intro.spawn)
+    }
     if (!playing || e.target.matches('input,textarea,select')) return
     if(e.code==='Escape') stop()
     if(e.code==='KeyF'&&!e.repeat) fire(game,level)
@@ -359,6 +438,7 @@ export function viewport(canvas,onFrame) {
   window.addEventListener('keyup',e=>keys.delete(e.code))
   window.addEventListener('blur',()=>keys.clear())
   canvas.addEventListener('pointerdown',e=>{
+    if(intro&&e.button===0) return play(intro.spawn)
     if(!playing || e.button!==0) return
     if(document.pointerLockElement!==canvas) canvas.requestPointerLock?.()?.catch(()=>{})
     else {keys.add('Mouse0');fire(game,level)}
@@ -369,7 +449,7 @@ export function viewport(canvas,onFrame) {
     game.yaw+=e.movementX*.0025
     game.pitch=Math.max(-1.52,Math.min(1.52,game.pitch-e.movementY*.0025))
   })
-  return {show,play,stop,reset,get playing(){return playing},
+  return {show,play,stop,reset,startIntro,get hasIntro(){return !!sequence},get playing(){return playing},
     pause(value){paused=value;dirty=true},seek(t){clock=t;dirty=true},
     wire(value){world.traverse(obj=>{if(obj.material)obj.material.wireframe=value});dirty=true}}
 }

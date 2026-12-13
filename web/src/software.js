@@ -85,14 +85,15 @@ export function softwareRenderer(canvas) {
         if(mat.wireframe&&Math.min(u,v,w)>.025) continue
         const q=u*a[i+2]+v*a[j+2]+w*a[k+2],p=py*width+px
         if(q<=depth[p]||q<1/far) continue
-        depth[p]=q
         const z=1/q
         let t=0
         if(tex) {
           const tx=Math.floor((u*a[i+3]+v*a[j+3]+w*a[k+3])*scale*z)&(size-1)
           const ty=Math.floor((u*a[i+4]+v*a[j+4]+w*a[k+4])*scale*z)&(size-1)
           t=(ty*size+tx)*4
+          if(tex[t+3]<mat.alphaTest*255) continue
         }
+        depth[p]=q
         const fade=mat.fog?Math.exp(-fog*fog*z*z):1
         for(let c=0;c<3;c++) {
           const light=(u*a[i+5+c]+v*a[j+5+c]+w*a[k+5+c])*z

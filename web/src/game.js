@@ -81,13 +81,21 @@ function makeEnemy(item) {
     body:rig(item.enemy),life:item.life||30,armor:u[11],yaw:0,stride:0,melee:0,ranged:0,
     state:item.spawnSwitch||item.flags&3?'idle':'spawned',push:new V()}
 }
-export function createGame(scene,spawn) {
+export function createGame(scene,spawn,{projectSpeeds=false}={}) {
   const player=spawn.position.clone()
   const enemies=scene.items.filter(i=>i.enemy).map(makeEnemy)
+  // The two monster.collection entries in 3383 are at the editor maximum.
+  // Use the corresponding kkrieger.k values without changing saved words.
+  for(const e of enemies) {
+    const op=e.item.monster,model=op.inputs[0]?.links?.[0]
+    const fast=scene.campaign && op.page?.name==='monster.collection' && e.item.speed===16 &&
+      (model==='g.robospider'||model==='g.hellbug')
+    e.speed=fast&&!projectSpeeds?1:e.item.speed
+  }
   const pickups=scene.items.filter(i=>i.pickup).map(item=>({item,position:new V().setFromMatrixPosition(item.m),taken:false}))
   const game={player,enemies,pickups,yaw:spawn.yaw*Math.PI*2,pitch:0,vy:0,eye:scene.settings?.f[22]||1.7,
     health:100,score:0,taken:0,reload:0,hurt:0,flash:0,ended:'',checkpoint:spawn,shots:[],effects:[],sounds:[],
-    notice:'',noticeTime:0,selected:0,press:'',held:new Set(),time:0,remainder:0,foot:0,stepTime:0}
+    notice:'',noticeTime:0,selected:0,displaySlot:0,modelTime:0,press:'',held:new Set(),time:0,remainder:0,foot:0,stepTime:0}
   initScripts(scene,game)
   game.health=game.values[0]
   return game
@@ -267,7 +275,7 @@ function monsterTick(game,scene) {
     if(flags&8) continue
     e.yaw=Math.atan2(dx,dz)
     const radius=dist<f[8]?f[19]:f[18]
-    const speed=item.speed/1000
+    const speed=e.speed/1000
     const step=Math.max(-speed,Math.min(speed,dist-radius))/(dist||1)
     e.velocity.multiplyScalar(.9).add(e.push)
     e.velocity.x+=dx*step
@@ -349,6 +357,15 @@ function step(game,scene,keys) {
   const automatic=!scene.settings || (scene.settings.u[48+game.selected]&1)
   if(game.press==='KeyF'||game.press==='Mouse0'||(automatic&&(keys.has('KeyF')||keys.has('Mouse0')))) fire(game,scene)
   runZones(game,scene,dt)
+  // WeaponEvent.Velocity drives the project's draw, walking and holster curves.
+  if(game.displaySlot!==game.selected) {
+    game.modelTime+=dt*(game.modelTime<.75?6:1)
+    if(game.modelTime>=1) {game.displaySlot=game.selected;game.modelTime=0}
+  } else if(game.modelTime<.25) game.modelTime=Math.min(.25,game.modelTime+dt)
+  else if(game.modelTime>.251||axis('KeyW','KeyS')>0) {
+    game.modelTime+=dt*.3
+    if(game.modelTime>.75) game.modelTime=axis('KeyW','KeyS')>0?game.modelTime-.5:.25
+  }
   monsterTick(game,scene)
   game.press=''
   if(!game.health) {

@@ -56,7 +56,7 @@ function error(e) {
   $('loading').hidden=true
   console.error(e)
 }
-function frame({game,playing,clock,triangles,cpu}) {
+function frame({game,playing,clock,triangles,cpu,intro}) {
   for(const {id,volume} of game.sounds.splice(0)) if(playing&&clips.has(id)) {
     const source=context.createBufferSource(),gain=context.createGain()
     source.buffer=clips.get(id)
@@ -67,9 +67,13 @@ function frame({game,playing,clock,triangles,cpu}) {
   document.body.classList.toggle('playing',playing)
   document.body.classList.toggle('hurt',playing && game.hurt>0)
   $('play').textContent=playing?'■ Stop':'▶ Play'
+  $('credits').textContent=intro?.text||''
+  $('credits').style.opacity=intro?.opacity||0
+  $('overlay').hidden=!!intro
   $('stats').textContent=triangles.toLocaleString('en-US')+' triangles'+(cpu?' · CPU':'')
   $('stats').title=cpu?'Canvas 2D fallback. Enable WebGL 2 for full rendering.':'WebGL 2'
-  $('hint').textContent=playing?'WASD move · Mouse or arrows look · Click or F fire · E use · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
+  $('hint').textContent=intro?'Press Enter or click to play':
+    playing?'WASD move · Mouse or arrows look · Click or F fire · E use · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
   $('hud').hidden=!playing
   if(playing) $('hud').textContent=game.ended?game.ended+' · R to restart':
     'HP '+game.health+'   /   Kills '+game.score+(game.pickups.length?'   /   Beacons '+game.taken+' of '+game.pickups.length:'')+
@@ -95,6 +99,7 @@ function render(op=output) {
     next.spawns.forEach((s,i)=>option($('spawn'),'Spawn '+String(s.zone).padStart(2,'0'),i))
     $('timebar').hidden=!next.items.some(i=>i.motion)
     $('play').disabled=!!preview
+    $('intro').hidden=!view.hasIntro
     $('report').textContent='Compatibility · '+next.skipped.size+' skipped'
     if(!preview && !next.items.some(i=>i.geo||i.enemy||i.motion||i.pickup||i.control||i.visual||i.emitter)) {
       $('message').textContent=doc.ops.length?'No visible geometry in this output':'Use Add operator to start'
@@ -278,6 +283,8 @@ function load(name,data,store) {
   install(next,undefined,store)
 }
 function play() {view.play(result.spawns[+$('spawn').value])}
+function intro() {view.startIntro(result.spawns[+$('spawn').value])}
+$('intro').onclick=intro
 $('play').onclick=()=>view.playing?view.stop():play()
 $('spawn').onchange=()=>view.playing?play():view.reset(result.spawns[+$('spawn').value])
 $('wire').onclick=()=>view.wire($('wire').classList.toggle('active'))
@@ -363,8 +370,9 @@ try {
   view=viewport(document.querySelector('canvas'),frame)
   load(manifest.name,await fetchData(manifest.file,'arrayBuffer'),manifest.root)
   const mode=document.body.dataset.mode
-  if(mode==='player'||(!mode&&manifest.player)||location.search.includes('play')) {
+  const direct=new URLSearchParams(location.search).has('play')
+  if(mode==='player'||(!mode&&manifest.player)||direct) {
     document.body.classList.add('full')
-    if(result.spawns.length) play()
+    if(result.spawns.length) direct?play():intro()
   }
 } catch(e) {error(e)}

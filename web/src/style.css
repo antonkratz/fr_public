@@ -33,6 +33,7 @@ nav {padding:8px;background:#1b1e24;flex-wrap:wrap}
 nav button,nav select {font-size:12px}
 #stage {position:relative;flex:1;min-height:0;overflow:hidden;background:#101319}
 canvas {display:block;width:100%;height:100%;outline:none}
+#credits {position:absolute;left:8%;bottom:18%;color:#ffedce;font:bold clamp(20px,3vw,52px)/1.05 system-ui;white-space:pre-line;text-shadow:0 2px 8px #000;pointer-events:none}
 #overlay,#hint,#hud,#loading,#message {position:absolute;pointer-events:none;border-radius:5px;padding:7px 10px;background:#10141bcc;font:var(--mono)}
 #overlay {top:14px;left:14px;max-width:90%}
 #stats {color:#bac1cf;margin-left:12px}

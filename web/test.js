@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync,readdirSync} from 'node:fs'
-import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Color} from 'three'
+import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Color,DataTexture} from 'three'
 import {readWerk} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
 import {fromStore,template,projectDoc,extendClasses} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
+import {introSequence,loadShot} from './src/intro.js'
 
 const source='../werkkzeug3_kkrieger/data/'
 const read=name=>Uint8Array.from(readFileSync(source+name)).buffer
@@ -56,6 +57,57 @@ function advance(game,seconds,...buttons) {
   const keys=new Set(buttons)
   for(let t=seconds;t>1e-6;t-=1) tick(game,level,keys,Math.min(1,t))
 }
+
+test('logo and attract cameras follow the project timeline and credit events',()=>{
+  const sequence=introSequence(doc)
+  assert.deepEqual(sequence.shots.map(s=>s.event.name),
+    ['event.logo','cam16','cam29','cam40','cam32','cam30','cam38','cam09','cam39'])
+  assert.equal(sequence.shots.at(-1).stop,160)
+  assert.equal(sequence.credits.length,9)
+  for(const shot of sequence.shots) {
+    const {items,frame}=loadShot(sequence,shot)
+    assert.ok(items.some(i=>i.geo))
+    const a=frame(shot.start),b=frame((shot.start+shot.stop)/2)
+    assert.notDeepEqual(a.pose.slice(3,9),b.pose.slice(3,9))
+    if(shot.start===16) {
+      assert.equal(a.text,'.theprodukkt')
+      assert.match(b.text,/\.kkrieger/)
+    }
+  }
+})
+
+test('campaign movement uses the alternate project speeds without editing the document',()=>{
+  const game=createGame(level,level.spawns[0])
+  const fast=game.enemies.filter(e=>e.item.speed===16)
+  assert.deepEqual(new Set(fast.map(e=>e.item.monster.inputs[0].links[0])),new Set(['g.robospider','g.hellbug']))
+  assert.ok(fast.every(e=>e.speed===1&&e.item.monster.f[6]===16))
+  assert.ok(game.enemies.every(e=>e.item.speed===16||e.speed===e.item.speed))
+  const e=fast[0]
+  game.enemies=[e]
+  e.position.set(0,0,-10)
+  e.state='active'
+  advance(game,1)
+  assert.ok(Math.abs(e.position.z+10.91)<.001)
+  const raw=createGame(level,level.spawns[0],{projectSpeeds:true})
+  assert.ok(raw.enemies.every(e=>e.speed===e.item.speed))
+})
+
+test('first-person model draws, rests, walks and changes slots',()=>{
+  const parts=compile(doc,doc.names.get('g.obj.gun.simple')).items
+  assert.ok(parts.some(i=>i.material==='g.mat.weapon.pistol'&&i.faces.every(f=>!(f&1))))
+  assert.ok(parts.some(i=>i.material==='g.mat.crystal_container_mat'&&i.faces.every(f=>f&1)))
+  const game=createGame(level,level.spawns[0])
+  advance(game,.6)
+  assert.equal(game.modelTime,.25)
+  advance(game,.3,'KeyW')
+  assert.ok(game.modelTime>.25&&game.modelTime<.75)
+  game.values[9]=1
+  advance(game,.01,'Digit2')
+  assert.equal(game.displaySlot,0)
+  advance(game,.7)
+  assert.equal(game.displaySlot,1)
+  assert.equal(game.modelTime,.25)
+})
 
 test('walk from spawn 1 to the final lift with combat isolated',()=>{
   const game=createGame(level,level.spawns[0])
@@ -227,7 +279,7 @@ test('web game round trip, collision, hits and pickup objective',()=>{
 test('mesh face selections, extrusion and the shared image graph',()=>{
   const d=projectDoc({version:1,nodes:[
     {name:'Cube',code:0x81,values:[],inputs:[]},
-    {name:'Top',code:0x9a,values:[8],inputs:['Cube']},
+    {name:'Top',code:0x9a,values:[8,0,2,4,0,.5,0],inputs:['Cube']},
     {name:'Blur',code:0xe3,values:[],inputs:['Top']},
     {name:'Tint',code:0xe6,values:[],inputs:['Blur']},
     {name:'Merge',code:0xe7,values:[],inputs:['Blur','Tint']}
@@ -236,7 +288,7 @@ test('mesh face selections, extrusion and the shared image graph',()=>{
   assert.equal(scene.post.op.code,0xe7)
   assert.equal(scene.post.inputs[0],scene.post.inputs[1].inputs[0])
   assert.equal(bounds(scene.items).max.y,1)
-  assert.equal(scene.items[0].geo.index.count,60)
+  assert.equal(scene.items[0].geo.index.count,36+4*24)
 })
 
 test('flat bump inputs, HSV and the contrast curve match the Werk operators',()=>{
@@ -291,6 +343,10 @@ test('Canvas fallback clips at the near plane and depth tests in either draw ord
     assert.ok(pixels[center]>0&&pixels[center+2]===0)
     scene.children.reverse()
   }
+  red.material.map=new DataTexture(new Uint8Array([255,255,255,0]),1,1)
+  red.material.alphaTest=.45
+  renderer.render(scene,camera)
+  assert.ok(pixels[4*(32*64+32)+2]>0)
 })
 
 test('animated demo reuses the bitmap and repeats the fin',()=>{

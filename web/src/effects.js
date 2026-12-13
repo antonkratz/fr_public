@@ -44,7 +44,7 @@ export function effects(world,level,instance,makeGroups,sync) {
       }
     }
   }
-  function show(items,age,duration,position,rotation,dt) {
+  function show(items,age,duration,position,rotation,dt,velocity=1,modulation=0) {
     if(!items) return
     if(!pool.has(items)) pool.set(items,{models:[],count:0})
     const batch=pool.get(items)
@@ -59,7 +59,8 @@ export function effects(world,level,instance,makeGroups,sync) {
     model.position.copy(position)
     if(rotation) model.rotation.copy(rotation)
     model.updateMatrix()
-    const vars=[Array(4).fill(age/(duration||1)),[1,1,1,1],[],[],[1,1,1,0],[0,0,0,0],[0,0,0,0]]
+    const vars=[Array(4).fill(age/(duration||1)),Array(4).fill(velocity),Array(4).fill(modulation),
+      [0,0,0,0],[1,1,1,0],[0,0,0,0],[0,0,0,0]]
     pose(nodes,level,current,dt,null,vars)
     sync(nodes,groups)
     particles(items,model.matrix,age)
@@ -79,11 +80,12 @@ export function effects(world,level,instance,makeGroups,sync) {
     for(const node of game.nodes) if(node.visible&&node.item.children)
       particles(node.item.children,node.m,game.time)
     if(playing) {
-      const item=level.events[1]?.[game.selected]
+      const item=level.events[1]?.[game.displaySlot]
       if(item) {
         const rot=new T.Euler(-game.pitch,game.yaw,0,'YXZ')
-        const duration=level.settings?.f[40+game.selected]||.25
-        show(item.items,duration-game.reload,duration,game.player,rot,dt)
+        const duration=level.settings?.f[40+game.displaySlot]||.25
+        const recoil=game.reload?Math.max(0,1-game.reload/duration):0
+        show(item.items,duration-game.reload,duration,game.player,rot,dt,game.modelTime,recoil)
       }
       for(const shot of game.shots) {
         const event=level.events[0]?.[shot.id]

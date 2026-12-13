@@ -243,7 +243,16 @@ export function compile(doc,root) {
         }
         return transform(out,srt(f,4))
       }
-      case 0x82: return primitive(new T.CylinderGeometry(.5,.5,1,Math.max(3,segments(u[0])),segments(u[1]),!!(u[2]&1)))
+      case 0x82: {
+        const geo=new T.CylinderGeometry(.5,.5,1,Math.max(3,segments(u[0])),segments(u[1]),!!(u[2]&1))
+        const out=primitive(geo)
+        const faces=new Uint8Array(geo.index.count/3)
+        faces.fill(1,geo.groups[0].count/3)
+        const pos=geo.attributes.position,vertices=new Uint8Array(pos.count)
+        for(let j=0;j<pos.count;j++) vertices[j]=Math.abs(pos.getY(j))===.5?1:0
+        Object.assign(out[0],{vertices,faces})
+        return out
+      }
       case 0x83: return primitive(new T.TorusGeometry(f[2],f[3],segments(u[1]),segments(u[0])))
       case 0x84: return primitive(new T.SphereGeometry(.5,segments(u[0]),segments(u[1])))
       case 0x9d: return primitive(new T.PlaneGeometry(1,1,segments(u[1]),segments(u[2])).rotateX(-Math.PI/2))
@@ -288,7 +297,22 @@ export function compile(doc,root) {
         }
         return out
       }
-      case 0x96: return first().map(i=>i.geo ? {...i,material:links[0]} : i)
+      case 0x96: return first().flatMap(i=>{
+        if(!i.geo) return [i]
+        if(!u[0]||!i.faces) return [{...i,material:links[0]}]
+        const parts=[[],[]],masks=[[],[]],idx=i.geo.index.array
+        for(let j=0;j<i.faces.length;j++) {
+          const group=i.faces[j]&u[0]?1:0
+          parts[group].push(idx[3*j],idx[3*j+1],idx[3*j+2])
+          masks[group].push(i.faces[j])
+        }
+        return parts.flatMap((indices,j)=>{
+          if(!indices.length) return []
+          const geo=i.geo.clone()
+          geo.setIndex(indices)
+          return [{...i,geo,faces:Uint8Array.from(masks[j]),material:j?links[0]:i.material}]
+        })
+      })
       case 0xa0: case 0xab: return bend(first(),op)
       case 0xa6: {
         const items = first(), box = bounds(items), v = box.getCenter(new V()).negate()
