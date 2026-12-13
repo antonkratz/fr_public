@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Werkkzeug 3 · Web</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./three.module.min.js"}}</script>
+</head>
+<body>
+<header>
+  <svg width="30" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M16 2 30 10 16 18 2 10Z M2 10v12l14 8 14-8V10M16 18v12M9 14v12M23 14v12M9 6l14 8"/></svg>
+  <strong>werkkzeug<span>3</span></strong><small>WEB</small>
+  <div class="divider"></div><span id="filename">Loading…</span>
+  <div class="grow"></div>
+  <select id="new" aria-label="New project"><option value="">＋ New</option><option>Blank</option><option>Game</option><option>Demo</option></select>
+  <button id="open">Open</button><input id="file" type="file" accept=".json,.k" hidden>
+  <button id="save">Save</button><button id="undo" title="Undo (Ctrl Z)" disabled>↶</button>
+</header>
+<main>
+  <aside id="library">
+    <h2>Operators <span id="total"></span></h2>
+    <div class="stack">
+      <select id="page" aria-label="Page"></select>
+      <input id="search" type="search" placeholder="Search all pages…" aria-label="Search operators">
+      <select id="add" aria-label="Add operator" hidden></select>
+    </div>
+    <div id="list"></div>
+  </aside>
+  <section>
+    <nav>
+      <button id="home" title="Show project output">⌂ Output</button>
+      <select id="spawn" aria-label="Spawn point"></select>
+      <div class="grow"></div>
+      <button id="music" hidden>♫ Music</button>
+      <button id="wire">Wireframe</button>
+      <button id="play" class="primary">▶ Play</button>
+      <button id="expand" title="Toggle player view" aria-label="Toggle player view">⛶</button>
+    </nav>
+    <div id="stage">
+      <canvas tabindex="0"></canvas>
+      <div id="overlay"><b id="viewName"></b><span id="stats"></span></div>
+      <div id="hint"></div><div id="hud" hidden></div>
+      <div id="message" hidden></div>
+      <div id="loading">Reading project…</div>
+    </div>
+    <nav id="timebar" hidden><button id="pause">Ⅱ</button><input id="time" type="range" min="0" max="60" step=".01" value="0" aria-label="Animation time"><output id="seconds"></output></nav>
+    <div id="connections">
+      <h2>Connections <span id="source"></span></h2>
+      <div id="flow"></div>
+    </div>
+  </section>
+  <aside id="inspector">
+    <h2>Inspector <span id="index"></span></h2>
+    <div id="params"></div>
+  </aside>
+</main>
+<footer><i></i><span id="summary"></span><div class="grow"></div><button id="report">Compatibility</button></footer>
+<dialog><h2>Renderer compatibility</h2><p id="details"></p><form method="dialog"><button>Close</button></form></dialog>
+<script type="module" src="editor.js"></script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+import {readFileSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+
+// Data modules have no relative URL base. Map their static imports to bare
+// specifiers and include each dependency once, including the three.js core.
+export function standalone(dir,manifest) {
+  const read = file=>readFileSync(join(dir,file))
+  const data = (file,type)=>'data:'+type+';base64,'+read(file).toString('base64')
+  const imports={}
+  for (const file of ['three.core.min.js','three.module.min.js','OrbitControls.js',
+    'BufferGeometryUtils.js','editor.js','game.js','werk.js','projects.js','geometry.js','bitmap.js','view.js']) {
+    const src=read(file).toString().replace(/(\bfrom\s*['"])\.\/([-\w.]+\.js['"])/g,'$1werk/$2')
+    imports[file==='three.module.min.js'?'three':'werk/'+file]='data:text/javascript;base64,'+Buffer.from(src).toString('base64')
+  }
+  const files={
+    'classes.json':data('classes.json','application/json'),
+    'manifest.json':data('manifest.json','application/json'),
+    [manifest.file]:data(manifest.file,'application/octet-stream')
+  }
+  if(manifest.music) files['music.ogg']=data('music.ogg','audio/ogg')
+  const notices=['WERKKZEUG-LICENSE.txt','THREE-LICENSE.txt']
+  if(manifest.music) notices.push('V2-LICENSE.txt')
+  const html=read('index.html').toString()
+    .replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+read('style.css')+'</style>')
+    .replace(/<script type="importmap">.*?<\/script>/,()=>'<script type="importmap">'+JSON.stringify({imports})+'</script>')
+    .replace('<script type="module" src="editor.js"></script>',()=>[
+      '<script id="files" type="application/json">'+JSON.stringify(files)+'</script>',
+      '<script type="module">import "werk/editor.js"</script>',
+      ...notices.map(file=>'<!--\n'+read(file)+'\n-->')
+    ].join('\n'))
+  for(const mode of ['editor','player']) {
+    writeFileSync(join(dir,mode+'.html'),html.replace('<body>','<body data-mode="'+mode+'">'))
+  }
+}

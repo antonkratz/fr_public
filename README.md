@@ -1,5 +1,9 @@
 # Hi!
 
+The [openSUSE browser port](web/README.md) includes a three.js editor and
+player for the supplied werkkzeug3 .kkrieger project. It implements a subset
+of the original operators and game logic.
+
 This is it. Pretty much a history of Farbrausch tools 2001-2011. We've been
 meaning to release all this for ages, in various forms, and always ended up
 not doing it because "we'd just have to clean it up a bit first...".
