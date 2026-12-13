@@ -373,7 +373,7 @@ export function viewport(canvas,onFrame) {
         sync(z.nodes,groups)
       }
     }
-    drawEffects(game,playing,dt)
+    drawEffects(game,playing,dt,camera)
     for(const {item,obj} of motions) {
       obj.rotation.set(...item.spin.clone().multiplyScalar(tau*clock).toArray(),'ZYX')
       obj.position.y=item.bounce*Math.sin(clock*tau*item.rate)

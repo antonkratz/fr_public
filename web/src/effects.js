@@ -5,33 +5,51 @@ import {rig,pose} from './runtime.js'
 // Effects are attached to event instances. Reuse each model while the
 // project runs. Evaluate particles at an absolute age for repeatable seeking.
 export function effects(world,level,instance,makeGroups,sync) {
-  const buffer=new T.InstancedMesh(new T.IcosahedronGeometry(1),new T.MeshBasicMaterial({
-    blending:T.AdditiveBlending,transparent:true,depthWrite:false}),4096)
+  // A soft camera-facing sprite avoids the solid silhouettes of polygon sparks.
+  const pixels=new Uint8Array(32*32*4).fill(255)
+  for(let y=0;y<32;y++) for(let x=0;x<32;x++) {
+    const r2=((x-15.5)**2+(y-15.5)**2)/256
+    pixels[4*(y*32+x)+3]=255*Math.max(0,1-r2)**3
+  }
+  const map=new T.DataTexture(pixels,32,32)
+  map.magFilter=map.minFilter=T.LinearFilter
+  map.needsUpdate=true
+  const buffer=new T.InstancedMesh(new T.PlaneGeometry(Math.SQRT2,Math.SQRT2),new T.MeshBasicMaterial({
+    map,side:T.DoubleSide,forceSinglePass:true,blending:T.AdditiveBlending,transparent:true,depthWrite:false}),4096)
   buffer.count=0
   buffer.frustumCulled=false
   world.add(buffer)
   const pool=new Map(),v=new T.Vector3(),speed=new T.Vector3(),m=new T.Matrix4()
   const color=new T.Color(),end=new T.Color()
+  const jitter=new T.Vector3(),origin=new T.Vector3(),scale=new T.Vector3(),facing=new T.Quaternion()
+  function sample(out,i,id,k,normalize) {
+    do {
+      out.set(hash(i,k++,id)*2-1,hash(i,k++,id)*2-1,hash(i,k++,id)*2-1)
+    } while(out.lengthSq()>1)
+    if(normalize) out.normalize()
+  }
   function particles(items,base,age) {
     for(const item of items) {
       if(!item.emitter) continue
       const {u,f,id}=item.emitter,style=level.systems.get(u[0])
       const life=f[3],rate=f[4],burst=u[2]
-      const total=burst+Math.floor(age*rate),max=Math.min(style?.u[1]||512,512)
+      if(rate<=0||age<=0) continue
+      // Exec_Effect_PartEmitter consumes the burst budget at the emission rate.
+      const total=Math.min(burst||Infinity,Math.floor(age*rate)),max=Math.min(style?.u[1]||512,512)
       const frame=new T.Matrix4().multiplyMatrices(base,item.m)
+      origin.setFromMatrixPosition(frame)
       for(let i=total-1;i>=Math.max(0,total-max)&&buffer.count<4096;i--) {
-        const t=i<burst?age:age-(i-burst+1)/rate
+        const t=age-(i+1)/rate
         if(t>=life || life<=0) break
-        const rand=k=>hash(i,k,id)*2-1
-        v.set(rand(0),rand(1),rand(2))
-        if(u[1]&1) v.normalize()
-        speed.set(rand(3),rand(4),rand(5))
-        if(u[1]&8) speed.copy(v)
-        if(u[1]&2) speed.normalize()
-        speed.set(f[5]+speed.x*f[13],f[6]+speed.y*f[14],f[7]+speed.z*f[15])
-        v.set(v.x*f[9],v.y*f[10],v.z*f[11]).addScaledVector(speed,t)
-        v.y-=(style?.f[10]||0)*t*t
-        v.applyMatrix4(frame)
+        sample(v,i,id,0,u[1]&1)
+        sample(jitter,i,id,128,u[1]&2)
+        speed.fromArray(f,5).applyMatrix4(frame).sub(origin)
+        if(u[1]&8) speed.multiply(v)
+        speed.add(jitter.multiply(scale.fromArray(f,13)))
+        v.multiply(scale.fromArray(f,9)).add(origin).addScaledVector(speed,t)
+        // PartSystem integrates gravity in millisecond steps.
+        const ms=t*1000
+        v.y-=(style?.f[10]||0)*ms*(ms+1)/(2*31623)
         let size=.035
         color.setHex(0xff9c3c)
         if(style) {
@@ -40,7 +58,7 @@ export function effects(world,level,instance,makeGroups,sync) {
           color.setHex(style.u[2+j]&0xffffff).lerp(end.setHex(style.u[3+j]&0xffffff),w)
         }
         buffer.setColorAt(buffer.count,color)
-        buffer.setMatrixAt(buffer.count++,m.makeScale(size,size,size).setPosition(v))
+        buffer.setMatrixAt(buffer.count++,m.compose(v,facing,scale.setScalar(size)))
       }
     }
   }
@@ -69,7 +87,10 @@ export function effects(world,level,instance,makeGroups,sync) {
   }
   let current
   const identity=new T.Matrix4()
-  return (game,playing,dt)=>{
+  return (game,playing,dt,camera)=>{
+    // The parent world mirrors Z.
+    const {x,y,z,w}=camera.quaternion
+    facing.set(-x,-y,z,w)
     current=game
     for(const batch of pool.values()) {
       for(const {model} of batch.models) model.visible=false

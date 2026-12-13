@@ -9,6 +9,7 @@ import {createGame,fire,tick,floorAt} from './src/game.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
 import {introSequence,loadShot} from './src/intro.js'
+import {effects} from './src/effects.js'
 
 const source='../werkkzeug3_kkrieger/data/'
 const read=name=>Uint8Array.from(readFileSync(source+name)).buffer
@@ -90,6 +91,28 @@ test('campaign movement uses the alternate project speeds without editing the do
   assert.ok(Math.abs(e.position.z+10.91)<.001)
   const raw=createGame(level,level.spawns[0],{projectSpeeds:true})
   assert.ok(raw.enemies.every(e=>e.speed===e.item.speed))
+})
+
+test('crawler hit emits one bounded burst that scatters and falls',()=>{
+  const world=new Scene(),camera=new PerspectiveCamera()
+  const draw=effects(world,level,()=>new Scene(),()=>[],()=>{})
+  const game=createGame(level,level.spawns[0])
+  game.displaySlot=-1
+  const hit={...level.events[3][0],position:new Vector3()}
+  game.effects.push(hit)
+  function heights(age) {
+    hit.age=age
+    draw(game,true,.01,camera)
+    const mesh=world.children[0]
+    return Array.from({length:mesh.count},(_,i)=>mesh.instanceMatrix.array[16*i+13])
+  }
+  assert.equal(heights(.1).length,25)
+  const early=heights(.3),late=heights(1.4)
+  assert.equal(early.length,64)
+  assert.ok(Math.min(...early)<0&&Math.max(...early)>0)
+  assert.equal(late.length,64)
+  assert.ok(late.reduce((a,b)=>a+b)<0)
+  assert.equal(heights(1.76).length,0)
 })
 
 test('first-person model draws, rests, walks and changes slots',()=>{
