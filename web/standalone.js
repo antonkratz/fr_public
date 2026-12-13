@@ -8,7 +8,8 @@ export function standalone(dir,manifest) {
   const data = (file,type)=>'data:'+type+';base64,'+read(file).toString('base64')
   const imports={}
   for (const file of ['three.core.min.js','three.module.min.js','OrbitControls.js',
-    'BufferGeometryUtils.js','editor.js','game.js','werk.js','projects.js','geometry.js','bitmap.js','view.js']) {
+    'BufferGeometryUtils.js','editor.js','game.js','werk.js','projects.js','geometry.js','bitmap.js','view.js',
+    'animation.js','runtime.js','mesh.js','effects.js','post.js']) {
     const src=read(file).toString().replace(/(\bfrom\s*['"])\.\/([-\w.]+\.js['"])/g,'$1werk/$2')
     imports[file==='three.module.min.js'?'three':'werk/'+file]='data:text/javascript;base64,'+Buffer.from(src).toString('base64')
   }
@@ -18,6 +19,7 @@ export function standalone(dir,manifest) {
     [manifest.file]:data(manifest.file,'application/octet-stream')
   }
   if(manifest.music) files['music.ogg']=data('music.ogg','audio/ogg')
+  if(manifest.music) files['effects.pcm']=data('effects.pcm','application/octet-stream')
   const notices=['WERKKZEUG-LICENSE.txt','THREE-LICENSE.txt']
   if(manifest.music) notices.push('V2-LICENSE.txt')
   const html=read('index.html').toString()

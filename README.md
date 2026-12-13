@@ -1,8 +1,9 @@
 # Hi!
 
 The [openSUSE browser port](web/README.md) includes a three.js editor and
-player for the supplied werkkzeug3 .kkrieger project. It implements a subset
-of the original operators and game logic.
+player for the supplied werkkzeug3 .kkrieger project. It supports level 101,
+including combat, scripted doors, checkpoints and the final lift. The port
+has partial compatibility with the wider werkkzeug3 operator library.
 
 This is it. Pretty much a history of Farbrausch tools 2001-2011. We've been
 meaning to release all this for ages, in various forms, and always ended up

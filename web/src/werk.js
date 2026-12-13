@@ -54,32 +54,47 @@ export function readWerk(buffer) {
     const f = new Float32Array(buffer,offset,size)
     if (nStrings>1024) throw Error('Invalid operator string count')
     const text = strings(nStrings)
-    strings((conv>>20)&(version>=12 ? 7 : 15))
+    const curves = strings((conv>>20)&(version>=12 ? 7 : 15))
+    const program = []
     for (let j=0;j<animations;j++) {
-      take(5)
-      const kind = word()
-      take(2)
-      if (kind === 4) str()
-      else if (kind <= 6) take([0,4,1,1,0,0,2][kind])
-      else throw Error('Invalid animation constant')
+      const x=word(),y=word(),width=word(),byte=word(),param=word(),kind=word(),auto=word()
+      take(1)
+      if(kind>6) throw Error('Invalid animation constant')
+      const count=[0,4,1,1,0,0,2][kind]
+      const value=kind===4?str():kind===2?word():Array.from(new Float32Array(buffer,take(count),count))
+      program.push({x,y,width,byte,param,auto,value})
     }
-    const op = {id,code,x,y,width,page,name,links,text,bypass,hidden,blob,animations,u,f,inputs:[]}
+    const op = {id,code,x,y,width,page,name,links,text,bypass,hidden,blob,animations,program,curves,u,f,inputs:[]}
     ops.push(op)
     if (page.scratch === scratch) {
       page.ops.push(op)
       if (name && !hidden && !bypass) names.set(name,op)
     }
   }
+  const timeline=[],splines=new Map()
+  const floats=n=>Array.from(new Float32Array(buffer,take(n),n))
   for (let i=0;i<events;i++) {
-    take(12); str(); take(9); str()
-    if (version>=13) take(2)
+    const index=word(),start=word()/65536,stop=word()/65536,select=word()
+    const [velocity,modulation]=floats(2)
+    take(3)
+    const color=word()
+    take(2)
+    const name=str(),srt=floats(9),curve=str()
+    const interval=version>=13?floats(2):[0,1]
+    timeline.push({index,start,stop,select,velocity,modulation,color,name,srt,curve,interval})
   }
   for (const page of pages) {
     for (let j=word();j>0;j--) {
+      const kind=word(),channels=word(),interpolation=word(),keys=[]
       take(1)
-      const channels = word()
-      take(2); str()
-      for (let c=0;c<channels;c++) take(1+word()*2)
+      const name=str()
+      for(let c=0;c<channels;c++) {
+        const count=word()
+        take(1)
+        const data=floats(count*2)
+        keys.push(Array.from({length:count},(_,j)=>data.slice(j*2,j*2+2)).sort((a,b)=>a[0]-b[0]))
+      }
+      splines.set(name,{kind,interpolation,keys})
     }
     page.ops.sort((a,b)=>a.y-b.y || a.x-b.x)
     let prev = [], row = [], y = -2
@@ -103,9 +118,11 @@ export function readWerk(buffer) {
     for (const op of ops) take(Math.ceil(op.blob/4))
     check(0xdeadbeef)
   }
-  take(16)
+  take(4)
+  const [bpm]=floats(1)
+  take(11)
   const title = str(), music = str()
   str()
   if (pos!==end) throw Error('Unexpected .k data at byte '+pos)
-  return {version,pages,ops,names,title,music,buffer,events}
+  return {version,pages,ops,names,title,music,buffer,events,timeline,splines,bpm}
 }

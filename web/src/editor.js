@@ -16,7 +16,25 @@ const option = (select,label,value)=>select.add(new Option(label,value))
 const colors={MESH:'#65c4e6',SCENE:'#a998ff',MATERIAL:'#ffb278',BITMAP:'#79d8a5',GAME:'#ff856b'}
 let classes,view,doc,output,selected,root,result,fileName,paused=false,changed=false
 const history=[]
-let music
+let music,context,soundData
+const clips=new Map()
+function enableAudio() {
+  if(!soundData||!window.AudioContext) return
+  if(!context) {
+    context=new AudioContext()
+    const data=new DataView(soundData)
+    for(let offset=0;offset<data.byteLength;) {
+      const id=data.getUint32(offset,true),n=data.getUint32(offset+4,true)
+      const clip=context.createBuffer(1,n,44100),channel=clip.getChannelData(0)
+      offset+=8
+      for(let i=0;i<n;i++,offset+=2) channel[i]=data.getInt16(offset,true)/32768
+      clips.set(id,clip)
+    }
+  }
+  if(context.state==='suspended') context.resume()
+}
+window.addEventListener('keydown',enableAudio)
+window.addEventListener('pointerdown',enableAudio)
 $('music').onclick=async()=>{
   if(music.paused) {
     if(music.error) music.load()
@@ -39,14 +57,23 @@ function error(e) {
   console.error(e)
 }
 function frame({game,playing,clock,triangles}) {
+  for(const {id,volume} of game.sounds.splice(0)) if(playing&&clips.has(id)) {
+    const source=context.createBufferSource(),gain=context.createGain()
+    source.buffer=clips.get(id)
+    gain.gain.value=volume*.45
+    source.connect(gain).connect(context.destination)
+    source.start()
+  }
   document.body.classList.toggle('playing',playing)
   document.body.classList.toggle('hurt',playing && game.hurt>0)
   $('play').textContent=playing?'■ Stop':'▶ Play'
   $('stats').textContent=triangles.toLocaleString('en-US')+' triangles'
-  $('hint').textContent=playing?'WASD move · Mouse or arrows look · Click or F fire · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
+  $('hint').textContent=playing?'WASD move · Mouse or arrows look · Click or F fire · E use · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
   $('hud').hidden=!playing
   if(playing) $('hud').textContent=game.ended?game.ended+' · R to restart':
-    'HP '+game.health+'   /   Kills '+game.score+(game.pickups.length?'   /   Beacons '+game.taken+' of '+game.pickups.length:'')
+    'HP '+game.health+'   /   Kills '+game.score+(game.pickups.length?'   /   Beacons '+game.taken+' of '+game.pickups.length:'')+
+    (result.campaign&&result.settings?'   /   Checkpoint '+game.checkpoint.zone+'   /   Slot '+(game.selected+1)+'   /   Ammo '+(game.selected?game.values[4+(game.selected>>1)]:'∞'):'')+
+    (game.noticeTime?'   /   '+game.notice:'')
   $('time').value=clock%60
   $('seconds').textContent=(clock%60).toFixed(2)+' s'
 }
@@ -67,8 +94,8 @@ function render(op=output) {
     next.spawns.forEach((s,i)=>option($('spawn'),'Spawn '+String(s.zone).padStart(2,'0'),i))
     $('timebar').hidden=!next.items.some(i=>i.motion)
     $('play').disabled=!!preview
-    $('report').textContent='Compatibility · '+next.skipped.size+' limitations'
-    if(!preview && !next.items.some(i=>i.geo||i.enemy||i.motion||i.pickup)) {
+    $('report').textContent='Compatibility · '+next.skipped.size+' skipped'
+    if(!preview && !next.items.some(i=>i.geo||i.enemy||i.motion||i.pickup||i.control||i.visual||i.emitter)) {
       $('message').textContent=doc.ops.length?'No visible geometry in this output':'Use Add operator to start'
       $('message').hidden=false
     }
@@ -147,6 +174,12 @@ function select(op,navigate=false) {
       picker.value=op.store.name
       picker.onchange=()=>edit(p=>{p.nodes[op.id].store=picker.value})
     }
+    if(op.code===0x31) {
+      const field=element('input',undefined,row(panel))
+      field.value=op.text[0]
+      field.setAttribute('aria-label','Text')
+      field.onchange=()=>edit(p=>{p.nodes[op.id].text=field.value})
+    }
     if(!sources.has(op.code)) {
       element('h4',op.code===514?'Inputs · mesh, then bitmap':'Inputs',panel)
       const makeInput=(value,i)=>{
@@ -162,7 +195,9 @@ function select(op,navigate=false) {
         })
       }
       op.inputs.forEach((v,i)=>makeInput(v.name,i))
-      if(op.inputs.length<([0xc1,0x24].includes(op.code)?64:op.code===514?2:1)) makeInput('',op.inputs.length)
+      const max=[0xc1,0x24,0x92].includes(op.code)?64:[0x2a,0xe8].includes(op.code)?3:
+        [514,9,0x2d,0x30,0x8f,0xe7].includes(op.code)?2:1
+      if(op.inputs.length<max) makeInput('',op.inputs.length)
     }
   } else {
     if(doc.names.get(op.name)===op) {
@@ -256,7 +291,8 @@ $('add').onchange=()=>{
   $('add').value=''
   let name=classes[code].name
   for(let i=2;doc.names.has(name);i++) name=classes[code].name+' '+i
-  const inputs=selected&&!sources.has(code)?[selected.name]:[]
+  const accepts=selected && !(classes[code].group==='IPP' && isBitmap(selected))
+  const inputs=accepts&&!sources.has(code)?[selected.name]:[]
   const store=code===515?doc.library.names.keys().next().value:undefined
   edit(p=>p.nodes.push({name,code,inputs,store,values:[...defaults.get(code)]}),doc.ops.length)
 }
@@ -269,7 +305,7 @@ $('undo').onclick=()=>{
 }
 $('report').onclick=()=>{
   const missing=[...result.skipped].map(c=>typeof c==='number'?info({code:c}).name+' (0x'+c.toString(16)+')':c)
-  $('details').textContent='The three.js preview approximates geometry, 8-bit textures, lighting and collision. Original animation expressions, event scripts and postprocessing are not executed. Unsupported operations pass through their first input or produce no output.\n\nSkipped or partial in this view\n'+(missing.join(', ')||'None reported')
+  $('details').textContent='This view uses three.js approximations for mesh refinement, textures, lighting, effects, motion and physics. The count covers skipped operations encountered during evaluation. It does not measure visual fidelity or full support for each parameter.\n\nSkipped in this view\n'+(missing.join(', ')||'None reported')
   document.querySelector('dialog').showModal()
 }
 const discard=()=>!changed||confirm('Discard unsaved changes?')
@@ -310,6 +346,7 @@ async function fetchData(path,type='json') {
 try {
   const manifest=await fetchData('manifest.json')
   if(manifest.music) {
+    soundData=await fetchData('effects.pcm','arrayBuffer')
     music=new Audio(files['music.ogg']||'music.ogg')
     music.loop=true
     music.volume=.6

@@ -46,7 +46,7 @@ const binary = /\.k$/i.test(name)
 const bytes = readFileSync(project)
 const file = binary?'project.k':'project.json'
 let music=false
-for(const old of ['project.json','project.k','music.ogg']) {
+for(const old of ['project.json','project.k','music.ogg','effects.pcm']) {
   const path=resolve(out,old)
   if(old!==file && statSync(path,{throwIfNoEntry:false})?.isFile()) unlinkSync(path)
 }
@@ -65,7 +65,9 @@ if (binary) {
 }
 if(doc.music==='kkrieger6.v2m' && !args.includes('--silent')) {
   try {
-    copy(soundtrack(),'music.ogg')
+    const {path,effects}=soundtrack()
+    copy(path,'music.ogg')
+    copy(effects,'effects.pcm')
     copy('../v2/LICENSE.txt','V2-LICENSE.txt')
     music=true
   } catch(e) { console.warn('Building without music.',e.message) }

@@ -36,9 +36,15 @@ static uint32_t word(const Bytes &data, size_t offset) {
   return n;
 }
 
-int main() {
-  std::ifstream file("../werkkzeug3_kkrieger/data/kkrieger6.v2m",std::ios::binary);
+int main(int argc,char **argv) {
+  const bool effects=argc==2 && !strcmp(argv[1],"effects");
+  std::ifstream file(effects?"../werkkzeug3_kkrieger/data/effekkte_optimized.vfx":
+    "../werkkzeug3_kkrieger/data/kkrieger6.v2m",std::ios::binary);
   Bytes song(std::istreambuf_iterator<char>(file),{});
+  if(effects) {
+    if(word(song,0)!=0x30584656 || word(song,4)!=6224) return 1;
+    song=Bytes(song.begin()+8,song.begin()+8+word(song,4));
+  }
   const unsigned rate = 44100, division = word(song,0), end = word(song,4), tempo = word(song,15);
   if (word(song,8)!=1 || !division) return 1;
   size_t pos=22;
@@ -69,7 +75,8 @@ int main() {
     stream(next(),0xe0+c,0,2);
     for(int k=1;k<=7;k++) stream(next(),0xb0+c,k,1);
   }
-  events.push_back({end,4,{}});
+  // The final VFX clip continues past the last MIDI event.
+  events.push_back({end+(effects?division*2:0),4,{}});
   std::stable_sort(events.begin(),events.end(),[](const Event &a,const Event &b){
     return a.tick==b.tick ? a.order<b.order : a.tick<b.tick;
   });
@@ -78,12 +85,13 @@ int main() {
   memcpy(globals,&song.at(pos),22);
   pos+=22;
   auto length=next();
-  if(pos+length>song.size() || word(song,pos)!=52) return 1;
+  const int patches=effects?25:13;
+  if(pos+length>song.size() || word(song,pos)!=patches*4u) return 1;
   // V2 added four aux sends and returns at channel parameter 2.
   static_assert(offsetof(V2Sound,modnum)==89);
   constexpr int aux = sizeof(syVV2)/sizeof(float)+2;
   Bytes bank(128*4);
-  for(int i=0;i<13;i++) {
+  for(int i=0;i<patches;i++) {
     uint32_t offset=bank.size();
     memcpy(&bank[i*4],&offset,4);
     size_t p=pos+word(song,pos+4*i);

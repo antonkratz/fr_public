@@ -38,7 +38,8 @@ test('binary parameter edit preserves the rest of the document',()=>{
 })
 
 test('level 101 contains geometry, rooms and monsters, with navigable spawns',()=>{
-  assert.equal(level.rooms.length,41)
+  assert.equal(level.items.filter(i=>i.box && !(i.mode&7)).length,41)
+  assert.ok(level.rooms.length>41)
   assert.equal(level.spawns.length,9)
   assert.equal(level.items.filter(i=>i.enemy).length,240)
   assert.ok(bounds(level.items).getSize(new Vector3()).z>440)
@@ -48,6 +49,158 @@ test('level 101 contains geometry, rooms and monsters, with navigable spawns',()
     for(let i=0;i<60;i++) tick(game,level,new Set(['KeyW']),1/60)
     assert.ok(game.player.distanceTo(spawn.position)>5)
   }
+})
+
+function advance(game,seconds,...buttons) {
+  const keys=new Set(buttons)
+  for(let t=seconds;t>1e-6;t-=1) tick(game,level,keys,Math.min(1,t))
+}
+
+test('walk from spawn 1 to the final lift with combat isolated',()=>{
+  const game=createGame(level,level.spawns[0])
+  game.enemies=[]
+  function walk(x,z,wait=0,jump=false) {
+    const dx=x-game.player.x,dz=z-game.player.z
+    game.yaw=Math.atan2(dx,dz)
+    advance(game,Math.hypot(dx,dz)/6+wait,'KeyW',...(jump?['Space']:[]))
+  }
+  function panel(id) {
+    if(game.selected && !game.values[4+(game.selected>>1)]) advance(game,.01,'Digit1')
+    const zone=game.zones.find(r=>r.item.zone.u[13]===id&&r.item.zone.u[10]===145)
+    const aim=zone.box.getCenter(new Vector3()).sub(game.player)
+    game.yaw=Math.atan2(aim.x,aim.z)
+    game.pitch=Math.asin(aim.y/aim.length())
+    fire(game,level)
+    assert.equal(game.switches[id],0)
+    advance(game,5)
+    assert.equal(game.switches[id],1)
+  }
+  walk(0,9)
+  panel(221)
+  walk(0,34,0,true)
+  assert.equal(game.switches[221],0)
+  assert.equal(game.selected,1)
+  walk(0,54)
+  walk(-8,60)
+  for(const [i,x] of [-25,-61,-104,-137].entries()) {
+    walk(x,60)
+    panel(222+i)
+  }
+  walk(-180,60)
+  assert.equal(game.checkpoint.zone,5)
+  for(let i=1;i<=24;i++) {
+    const t=Math.PI*i/12
+    walk(-180-16*Math.sin(t),44+16*Math.cos(t))
+  }
+  assert.ok(game.player.y>32)
+  walk(-250,60,3)
+  assert.equal(game.checkpoint.zone,6)
+  walk(-268,60)
+  for(let i=1;i<=6;i++) {
+    const t=i*Math.PI/12
+    walk(-268-24*Math.sin(t),84-24*Math.cos(t))
+  }
+  walk(-292,110,3)
+  walk(-292,160,4)
+  assert.equal(game.checkpoint.zone,7)
+  walk(-292,208,6)
+  assert.equal(game.checkpoint.zone,8)
+  walk(-292,355.1)
+  assert.equal(game.switches[231],1)
+  advance(game,5)
+  walk(-292,384)
+  assert.equal(game.checkpoint.zone,9)
+  advance(game,5)
+  assert.equal(game.switches[176],1)
+  assert.ok(game.player.y>55 && game.player.y<59)
+  assert.equal(game.ended,'')
+  advance(game,21)
+  assert.equal(game.ended,'Level complete')
+})
+
+test('original monster activation, ranged attacks, kill switch, next wave and continue',()=>{
+  const game=createGame(level,level.spawns[0])
+  const boss=game.enemies.find(e=>e.item.kill===192)
+  const next=game.enemies.find(e=>e.item.spawnSwitch===192)
+  game.enemies=[boss,next]
+  game.player.set(-87,2.25,60)
+  game.yaw=-Math.PI/2
+  advance(game,3)
+  assert.equal(boss.state,'active')
+  assert.equal(next.state,'idle')
+  assert.ok(game.shots.some(s=>!s.player))
+  for(let i=0;i<20;i++) {
+    advance(game,.01,'KeyF')
+    advance(game,.24)
+  }
+  assert.ok(game.health<100)
+  assert.equal(game.score,1)
+  assert.equal(boss.state,'dead')
+  assert.ok(game.sounds.some(s=>s.id===19))
+  assert.equal(game.switches[192],1)
+  assert.notEqual(next.state,'idle')
+  game.player.set(-120,2,60)
+  advance(game,.02)
+  assert.equal(game.checkpoint.zone,4)
+  game.health=0
+  advance(game,.01)
+  assert.deepEqual(game.player,game.checkpoint.position)
+  assert.equal(game.health,100)
+  assert.equal(boss.life,0)
+})
+
+test('starting slot, continuous fire, ammo pools and empty slots',()=>{
+  const game=createGame(level,level.spawns[0])
+  game.enemies=[]
+  advance(game,.6,'KeyF')
+  assert.equal(game.values[4],25)
+  assert.equal(game.sounds.filter(s=>s.id===19).length,1)
+  game.values[9]=1
+  advance(game,.01,'Digit2')
+  advance(game,.3,'KeyF')
+  assert.equal(game.selected,1)
+  assert.equal(game.values[4],22)
+  game.values[10]=1
+  advance(game,.3,'Digit3')
+  advance(game,.01,'KeyF')
+  assert.equal(game.selected,2)
+  assert.equal(game.values[4],22)
+  assert.equal(game.sounds.at(-1).id,15)
+})
+
+test('collectibles use the original limits and respawn timers',()=>{
+  const game=createGame(level,level.spawns[0])
+  game.enemies=[]
+  const pickup=game.zones.find(z=>z.item.zone.u[10]===88&&z.item.zone.u[13]===0)
+  game.health=55
+  game.player.copy(pickup.box.getCenter(new Vector3())).setY(2)
+  advance(game,.1)
+  assert.equal(game.health,85)
+  advance(game,29)
+  assert.equal(game.health,85)
+  advance(game,1)
+  assert.equal(game.health,100)
+})
+
+test('campaign mesh and bitmap graphs require only browser text rendering in Node',()=>{
+  const skipped=new Set(level.skipped),read=bitmapReader(doc,32,skipped)
+  const keys=new Set()
+  function inspect(items) {
+    for(const item of items) {
+      if(item.material) keys.add(item.material)
+      if(item.geo) for(const attr of Object.values(item.geo.attributes))
+        assert.ok(attr.array.every(Number.isFinite))
+      for(const child of [item.enemy,item.children,item.visual,item.death]) if(child) inspect(child)
+    }
+  }
+  inspect(level.items)
+  for(const group of level.events) for(const e of group) if(e) inspect(e.items)
+  for(const key of keys) {
+    let op=doc.names.get(key)
+    while(op && op.code!==0xd0) op=op.code===1?doc.names.get(op.links[0]):op.inputs[0]
+    if(op) for(const link of op.links) if(link) read(doc.names.get(link))
+  }
+  assert.deepEqual([...skipped],typeof OffscreenCanvas==='undefined'?[0x31]:[])
 })
 
 test('web game round trip, collision, hits and pickup objective',()=>{
@@ -68,6 +221,21 @@ test('web game round trip, collision, hits and pickup objective',()=>{
     tick(game,scene,new Set(),.01)
   }
   assert.equal(game.ended,'All beacons collected')
+})
+
+test('mesh face selections, extrusion and the shared image graph',()=>{
+  const d=projectDoc({version:1,nodes:[
+    {name:'Cube',code:0x81,values:[],inputs:[]},
+    {name:'Top',code:0x9a,values:[8],inputs:['Cube']},
+    {name:'Blur',code:0xe3,values:[],inputs:['Top']},
+    {name:'Tint',code:0xe6,values:[],inputs:['Blur']},
+    {name:'Merge',code:0xe7,values:[],inputs:['Blur','Tint']}
+  ]},classes)
+  const scene=compile(d,d.root)
+  assert.equal(scene.post.op.code,0xe7)
+  assert.equal(scene.post.inputs[0],scene.post.inputs[1].inputs[0])
+  assert.equal(bounds(scene.items).max.y,1)
+  assert.equal(scene.items[0].geo.index.count,60)
 })
 
 test('animated demo reuses the bitmap and repeats the fin',()=>{
@@ -104,7 +272,18 @@ test('built player includes the supplied source project and local modules',()=>{
   assert.equal(manifest.root,'101')
   assert.deepEqual(readFileSync('dist/'+manifest.file),readFileSync(source+manifest.name))
   assert.ok(readFileSync('dist/three.module.min.js').length>100000)
-  if(manifest.music) assert.equal(readFileSync('dist/music.ogg').toString('ascii',0,4),'OggS')
+  if(manifest.music) {
+    assert.equal(readFileSync('dist/music.ogg').toString('ascii',0,4),'OggS')
+    const bank=readFileSync('dist/effects.pcm'),ids=new Set()
+    for(let p=0;p<bank.length;) {
+      ids.add(bank.readUInt32LE(p))
+      const end=p+8+2*bank.readUInt32LE(p+4)
+      assert.ok(end<=bank.length && bank.subarray(p+8,end).some(x=>x))
+      p=end
+    }
+    assert.equal(ids.size,25)
+    assert.ok(ids.has(19))
+  }
 })
 
 test('standalone pages embed the same binary, assets and module graph',()=>{
@@ -115,6 +294,7 @@ test('standalone pages embed the same binary, assets and module graph',()=>{
     const files=JSON.parse(html.match(/<script id="files" type="application\/json">(.*?)<\/script>/)[1])
     const decode=url=>Buffer.from(url.split(',')[1],'base64')
     assert.deepEqual(decode(files['project.k']),readFileSync(source+'kkrieger3383.k'))
+    if(files['music.ogg']) assert.deepEqual(decode(files['effects.pcm']),readFileSync('dist/effects.pcm'))
     const {imports}=JSON.parse(html.match(/<script type="importmap">(.*?)<\/script>/)[1])
     for(const url of Object.values(imports)) {
       // Three.js includes import examples in its documentation comments.

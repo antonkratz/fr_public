@@ -23,7 +23,7 @@ These commands run from `web/`.
 | Command | Result |
 | --- | --- |
 | `npm run build` | Build the supplied game project |
-| `npm run build -- --silent` | Skip the soundtrack |
+| `npm run build -- --silent` | Skip the soundtrack and sound effects |
 | `npm run build -- ../werkkzeug3_kkrieger/data/kkrieger3383.k --root=sc.ro02` | Show a single sector |
 | `npm run build -- ~/Downloads/Game.json --player` | Build a saved game and open the hosted index in player mode |
 | `npm start -- ~/Downloads/Demo.json` | Build and serve a saved composition |
@@ -33,7 +33,9 @@ Each build replaces generated files in `dist/`. Copy `dist/editor.html` or `dist
 
 ## Play
 
-Choose a spawn point and press **Play**. Move with WASD, hold left Shift to run, jump with Space and look with the arrow keys. Click the canvas to capture the mouse. Click again or press F to fire. Use R to restart, **Stop** or Escape to return to the editor, and **Music** to toggle the soundtrack. The game template ends when you collect the four beacons.
+Choose a spawn point and press **Play**. Move with WASD, hold left Shift to run, jump with Space and look with the arrow keys. Click the canvas to capture the mouse. Click again or press F to fire. Use 1–8 to select collected equipment and E to use an interactive zone. The starting slot has unlimited ammunition. Some other slots support continuous fire. Use R to restart, **Stop** or Escape to return to the editor, and **Music** to toggle the soundtrack. Sound effects start after a key press or click. The game template ends when you collect the four beacons.
+
+In level 101, aim at the illuminated panels on the first five doors. Allow time for each door to rise. The later doors open on approach. Follow the spiral corridor uphill. Stand on the lift at the center of the last room until it reaches the bottom. Death returns you to the latest active checkpoint. The project has nine selectable spawns. Its checkpoint triggers skip number 3.
 
 ## Edit
 
@@ -47,8 +49,12 @@ Choose a spawn point and press **Play**. Move with WASD, hold left Shift to run,
 
 The reader handles Werk document versions 11–13 with an optional Nova header. Tests cover all eight supplied branch documents. It reconstructs overlapping rows, bypasses, hidden operators, selected scratch pages and named loads. The class table and inspector labels come from `werkops.cpp`. Some parameters are displayed as raw words. New graphs use JSON. The editor does not write new graph layouts to the original binary format.
 
-The browser evaluates a subset of mesh, scene, bitmap and material operators. The renderer approximates textures, lights, collision volumes, monster movement and combat. **Compatibility** lists skipped operators encountered in the current preview. Unsupported nodes generally pass their first input through. Original animation expressions, scripts, trigger logic, doors, level progression, menus, shader passes, sound effects and the original physics are incomplete or absent. Use the nine spawn points to explore the level. No full campaign playthrough has been verified.
+The browser interprets animation expressions, splines, timed events, conditional branches, delays and collision triggers. Each game instance has its own switches, moving collision boxes, collectibles and enemies. The simulation runs in 10 ms steps. Monster parameters control notice and charge distances, line of sight, movement, attack timers, hit boxes, damage, spawn conditions and switches that activate subsequent waves.
 
-The build does not generate or import `.kx`, build the original Windows executable or reproduce the 96 KB packer. The optional Linux audio tool uses the repository's V2 C++ synth and a sequencer for the supplied `kkrieger6.v2m`. It caches the encoded track under `.cache/`. It does not accept arbitrary V2M files.
+The level test in `test.js` walks from spawn 1 through the doors and spiral corridor to the final lift. It disables enemies to isolate navigation. Separate tests cover combat, wave activation, ammunition, checkpoint recovery and collectible timers. A complete playthrough with combat enabled remains unverified.
+
+**Compatibility** lists skipped operators encountered in the current preview. Unsupported nodes generally pass their first input through. A zero count does not imply exact compatibility. The browser approximates subdivision and selection, textures, material passes, lighting, particles, limb motion and collision response. It supports a single viewport source for image effects. Some MinMesh operations, specialist effects and parameter combinations remain unsupported. The player opens the level directly and skips the original menu and demo sequence.
+
+The build does not generate or import `.kx`, build the original Windows executable or reproduce the 96 KB packer. The optional Linux audio tool uses the repository's V2 C++ synth and a sequencer for the supplied `kkrieger6.v2m` and `effekkte_optimized.vfx`. It caches the encoded track and 25 mono clips under `.cache/`. It does not accept arbitrary V2M files.
 
 The port draws on [werkkzeug3_kkrieger](../werkkzeug3_kkrieger/LICENSE.txt) and [V2](../v2/LICENSE.txt). The build includes their applicable notices and the three.js license.

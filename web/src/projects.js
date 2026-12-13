@@ -7,6 +7,7 @@ export function extendClasses(classes) {
   classes[515] = {name:'Werk store',group:'LIBRARY',types:'',labels:[]}
 }
 const white = 0xffffffff
+const identity=[1,1,1,0,0,0,0,0,0]
 export const defaults = new Map([
   [0x81,[1,1,1,1,1,1,1,0,0,0,0,0,0]], [0x82,[24,1,0,1,0]], [0x84,[32,20]],
   [0x83,[48,12,1,.15,0,1,0]], [0x9d,[0,8,8]],
@@ -15,9 +16,32 @@ export const defaults = new Map([
   [0x21,[7,7,white]], [0x22,[7,7,2,5,.55,10,0,1,1,0xff354458,white]],
   [0x34,[7,7,0xff252533,0xffff7631,0,.25,1,0]], [0x24,[2]], [0x23,[0,white]],
   [0x13,[0,1.7,-6,1,0]], [0xa7,[0,1,1,1,1,0]], [0x9c,[-10,10,0,10,-10,10,0,1,1,1,0,0,0,0]],
-  [0x200,[0,1,0]], [0x11,[0,0,0,0,0,0,3,12,3,0,40]], [515,[]]
+  [0x200,[0,1,0]], [0x11,[0,0,0,0,0,0,3,12,3,0,40]],
+  [0x09,[1,1]], [0x0a,[1,1,4,2]], [0x0b,[1,1,0,0,1]], [0x15,[0,0,0]],
+  [0x28,[0xff000000,white,128,0]],[0x29,[1,.02,.02,1]],[0x2a,[0]],
+  [0x2b,[0,1,1,1]],[0x2c,[0,1,1,.5,.5,0]],[0x2d,[.05,0]],[0x2e,[1,0]],
+  [0x2f,[1,.5,.5,.5,0,0,white,0xff404040,.75,1,1]],
+  [0x30,[1,.5,.5,.5,0,0,white,0xff404040,.75,1,1,white,8,.5]],
+  [0x31,[.5,.4,.2,0,white,1,0,0,1]],
+  [0x32,[7,7,0xff000000,white,0,32,1,4,1,0,.02]],
+  [0x35,[0,0xff000000,white]],[0x36,[.25,1,1,.5,.5,0,white,16,3,white]],
+  [0x37,[.5,2,.5,.5,.5,.5,0]],[0x38,[1,.02,.02,1]],
+  [0x39,[.5,.5,.3,.3,0,0,white,1,1,0]],[0x3b,Array(9).fill(0)],
+  [0x63,[1,0,50,2,20,0,1,0,0,0,0,0,0,1,1,1,0]],
+  [0x64,[1,512,white,0xff44bbff,0xff001122,0,.1,0,.5,0,1,0]],
+  [0x85,[65792,2]],[0x86,[65792,2,0,.5,0,1,.1,1]],[0x87,[0,.5,1]],
+  [0x88,[0,...identity]],[0x89,[0,...identity,5,5]],[0x8e,[0,.1]],
+  [0x8f,[0,.1,.1,.1]],[0x90,[0,.05,.05,0]],[0x91,[0,...identity,.2,.2,.2]],
+  [0x92,[]],[0x93,[1]],[0x94,[65792,2,1,50]],[0x95,[1,1,1,0,0,0,2,0,0,4]],
+  [0x9a,[1,0,2,1,0,.5,0,...identity.slice(0,6)]],[0xa3,[0]],
+  [0xa5,[0,...identity,0]],[0xa6,[0,7]],[0xa8,[65792,2,0,0,0,1,1,1]],
+  [0xab,[0,0,0,0,0,0,1,.25]],[0xad,[0,2,0,0,0,white,1,4,1]],
+  [0xc5,[0,12,17,1,0,1,0,0,0,0,.1,0,1,0,0,0]],
+  [0xe3,[5,2,1,0,4]],[0xe4,[5,3,1.5,1,.5,.5]],
+  [0xe5,[5,1,0x404040,4]],[0xe6,[5,white,4,0x404040]],
+  [0xe7,[5,6,128,0x404040]],[0xe8,[5]],[515,[]]
 ])
-export const sources = new Set([0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x34,0x13,0xc4,0x200,515])
+export const sources = new Set([0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x32,0x34,0x13,0xc4,0x63,0x64,0x200,515])
 export function isFloat(type) { return ['e','f','g'].includes(type) }
 
 export function fromStore(doc,name) {
@@ -42,7 +66,7 @@ export function projectDoc(project,classes,library) {
     const u = new Uint32Array(Math.max(defaults.get(code).length,types.length))
     const f = new Float32Array(u.buffer)
     for (let i=0;i<u.length;i++) (isFloat(types[i])?f:u)[i] = values[i]??defaults.get(code)[i]??0
-    const op = {id,code,u,f,name,page,inputs:[],links:[]}
+    const op = {id,code,u,f,name,page,inputs:[],links:[],text:[String(project.nodes[id].text??'Text'),'']}
     if(code===515) {
       op.store=library?.names.get(project.nodes[id].store)
       if(!op.store) throw Error('Unknown library store in '+name)

@@ -3,6 +3,10 @@ import {OrbitControls} from './OrbitControls.js'
 import {mergeGeometries} from './BufferGeometryUtils.js'
 import {bitmapReader} from './bitmap.js'
 import {createGame,direction,tick,fire} from './game.js'
+import {pose,updateScripts} from './runtime.js'
+import {effects} from './effects.js'
+import {compositor} from './post.js'
+import {animate} from './animation.js'
 
 const V = T.Vector3
 const flip = v => new V(v.x,v.y,-v.z)
@@ -46,16 +50,20 @@ function surfaces(doc,report) {
 // Batch by material and spatial cell so that distant rooms can be culled.
 function batches(items,material) {
   const group = new T.Group(), sets = new Map()
-  for (const {geo,m,material:key} of items) if(geo) {
+  for (const {geo,m,material:key,shadow,flat} of items) if(geo) {
     const cell = place(m).divideScalar(24).floor().toArray().join()
     const mat = material(key)
-    const id = mat.id+'@'+cell
-    if (!sets.has(id)) sets.set(id,{mat,parts:[]})
+    const colors=!!geo.attributes.color
+    const id = [mat.id,cell,Object.keys(geo.attributes).sort().join(),shadow,!!flat].join('@')
+    if (!sets.has(id)) {
+      const surface=colors||flat?Object.assign(mat.clone(),{vertexColors:colors,flatShading:!!flat}):mat
+      sets.set(id,{mat:surface,parts:[],shadow})
+    }
     sets.get(id).parts.push(geo.clone().applyMatrix4(m))
   }
-  for(const {mat,parts} of sets.values()) {
+  for(const {mat,parts,shadow} of sets.values()) {
     const merged = parts.length===1?parts[0]:mergeGeometries(parts)
-    if(merged) group.add(new T.Mesh(merged,mat))
+    if(merged) group.add(Object.assign(new T.Mesh(merged,mat),{castShadow:shadow!==false,receiveShadow:true}))
   }
   return group
 }
@@ -66,13 +74,39 @@ export function viewport(canvas,onFrame) {
   const debug=gl.getExtension('WEBGL_debug_renderer_info')
   const software=debug && /llvmpipe|swiftshader|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
   renderer.outputColorSpace = T.SRGBColorSpace
+  renderer.toneMapping=T.ACESFilmicToneMapping
+  renderer.toneMappingExposure=.8
   const camera = new T.PerspectiveCamera(70,1,.045,2000)
   const orbit = new OrbitControls(camera,canvas)
   const keys = new Set()
   let scene, world, level, game, lights, pool, motions, actors, pickups, torch, rim
+  let stageNodes,collectibles,drawEffects,templates,material,post,caption
+  function instance(items) {
+    if(!templates.has(items)) templates.set(items,batches(items,material))
+    return templates.get(items).clone()
+  }
+  function makeGroups(nodes,parent) {
+    return nodes.map(({item})=>{
+      if(!item.children?.some(i=>i.geo)) return null
+      const obj=instance(item.children)
+      parent.add(obj)
+      obj.matrixAutoUpdate=false
+      return obj
+    })
+  }
+  function sync(nodes,groups) {
+    groups.forEach((obj,i)=>{
+      if(!obj) return
+      obj.visible=nodes[i].visible
+      obj.matrix.copy(nodes[i].m)
+      obj.matrixWorldNeedsUpdate=true
+    })
+  }
   let playing=false, clock=0, paused=false, last=0, dirty=true, bitmap=false
   function clear() {
     if (!scene) return
+    post?.dispose()
+    caption?.remove()
     const assets = new Set()
     scene.traverse(obj=>{
       if(obj.geometry) assets.add(obj.geometry)
@@ -84,6 +118,7 @@ export function viewport(canvas,onFrame) {
   function show(doc,result,preview) {
     clear()
     level=result
+    post=level.post?compositor(renderer,level):null
     scene=new T.Scene()
     scene.background=new T.Color(0x111720)
     scene.fog=new T.FogExp2(0x111720,.019)
@@ -92,7 +127,24 @@ export function viewport(canvas,onFrame) {
     scene.add(world)
     motions=[]; actors=[]; pickups=[]; lights=[]; pool=[]
     bitmap=!!preview
-    const material=surfaces(doc,result.skipped)
+    material=surfaces(doc,result.skipped)
+    templates=new Map()
+    game=createGame(level,result.spawns[0]||{position:new V(),yaw:0})
+    caption=null
+    if(game.nodes.some(n=>n.item.print)) {
+      caption=document.createElement('pre')
+      caption.style.cssText='position:absolute;inset:15% 5%;pointer-events:none;text-align:center;color:white;text-shadow:0 1px 3px black'
+      canvas.parentElement.append(caption)
+    }
+    stageNodes=makeGroups(game.nodes,world)
+    collectibles=[]
+    for(const [index,z] of game.zones.entries()) if(z.item.visual) {
+      const obj=instance(z.item.visual)
+      obj.position.copy(z.box.getCenter(new V()))
+      world.add(obj)
+      collectibles.push({index,obj,groups:makeGroups(z.nodes,obj)})
+    }
+    drawEffects=effects(world,level,instance,makeGroups,sync)
     if(preview) {
       const data=bitmapReader(doc,256,result.skipped)(preview)
       const map=new T.DataTexture(data,256,256)
@@ -101,14 +153,13 @@ export function viewport(canvas,onFrame) {
       scene.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshBasicMaterial({map,side:T.DoubleSide})))
     } else {
       world.add(batches(result.items,material))
-      const templates=new Map()
       for(const item of result.items) {
         if(item.light!==undefined) lights.push({...item,pos:flip(place(item.m))})
         if(item.enemy) {
-          if(!templates.has(item.enemy)) templates.set(item.enemy,batches(item.enemy,material))
-          const obj=templates.get(item.enemy).clone()
-          obj.applyMatrix4(item.m)
-          actors.push(obj)
+          const obj=instance(item.enemy)
+          const groups=makeGroups(game.enemies[actors.length].body,obj)
+          obj.position.copy(place(item.m))
+          actors.push({obj,groups})
           world.add(obj)
         }
         if(item.motion) {
@@ -131,7 +182,7 @@ export function viewport(canvas,onFrame) {
       pool.push(light)
       scene.add(light)
     }
-    torch=new T.PointLight(0xffe2c4,30,15,1.5)
+    torch=new T.PointLight(0xffe2c4,6,15,1)
     rim=new T.DirectionalLight(0xfff2dc,1.8)
     rim.position.set(3,8,4)
     scene.add(torch,rim,new T.HemisphereLight(0xc7ddff,0xb07a6b,doc.custom?1.15:.65))
@@ -140,7 +191,10 @@ export function viewport(canvas,onFrame) {
   }
   function reset(spawn,fit=true) {
     game=createGame(level,spawn||{position:new V(0,1.7,-6),yaw:0})
+    sync(game.nodes,stageNodes)
     playing=false
+    camera.fov=70
+    camera.near=.045
     orbit.enabled=true
     if(fit) {
       const box=new T.Box3().setFromObject(scene)
@@ -175,24 +229,61 @@ export function viewport(canvas,onFrame) {
     dirty=true
   }
   function draw(time) {
-    const dt=Math.min(.05,(time-last)/1000)
+    const dt=Math.min(.15,(time-last)/1000)
     last=time
-    if(!scene || (!dirty && !playing && (paused || !(motions.length+pickups.length)))) return
+    if(!scene || (!dirty && !playing && (paused || !(motions.length+pickups.length+stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
     dirty=false
     if(!paused) clock+=dt
     if(playing) {
       tick(game,level,keys,dt)
       camera.position.copy(flip(game.player))
       camera.lookAt(camera.position.clone().add(flip(direction(game))))
+    } else {
+      game.time=clock
+      updateScripts(level,game,paused?0:dt)
     }
+    sync(game.nodes,stageNodes)
+    if(caption) caption.textContent=game.nodes.filter(n=>n.visible&&n.item.print).map(n=>
+      n.item.control.text[0].replace(/%i(\d+)=(\d+)([^;]*);/g,(_,i,v,text)=>game.switches[i]===+v?text:'')
+        .replace(/%\d*l;/g,game.health).replace(/%\d*W;/g,game.values[4])).join('\n')
+    const vp=level.viewport
+    if(vp?.code===0xf0 && !level.campaign) {
+      const f=animate(vp,[Array(4).fill(game.time)],level.splines)
+      const cam=game.nodes.find(n=>n.visible&&n.item.camera)
+      if(cam) {
+        camera.position.copy(flip(place(cam.m)))
+        camera.lookAt(camera.position.clone().add(flip(new V().setFromMatrixColumn(cam.m,2))))
+      } else {
+        camera.position.set(f[6],f[7],-f[8])
+        camera.rotation.set(-tau*f[3],-tau*f[4],tau*f[5],'ZYX')
+      }
+      camera.fov=360/Math.PI*Math.atan(1/(f[14]||1))
+      camera.near=f[10]||.045
+      scene.background.setHex(vp.u[2]&0xffffff)
+    }
+    for(const {obj,groups,index} of collectibles) {
+      const z=game.zones[index]
+      obj.visible=!z.cooldown&&!z.disabled
+      if(obj.visible) {
+        obj.position.copy(z.box.getCenter(new V()))
+        pose(z.nodes,level,game,paused?0:dt)
+        sync(z.nodes,groups)
+      }
+    }
+    drawEffects(game,playing,dt)
     for(const {item,obj} of motions) {
       obj.rotation.set(...item.spin.clone().multiplyScalar(tau*clock).toArray(),'ZYX')
       obj.position.y=item.bounce*Math.sin(clock*tau*item.rate)
     }
-    actors.forEach((obj,i)=>{
+    actors.forEach(({obj,groups},i)=>{
       const e=game.enemies[i]
-      obj.visible=e.life>0 && (!playing || e.position.distanceToSquared(game.player)<45**2)
+      obj.visible=e.life>0 && e.state!=='idle' && (!playing ||
+        (e.state!=='spawned' && e.position.distanceToSquared(game.player)<45**2))
+      if(!obj.visible) return
       obj.position.copy(e.position)
+      obj.rotation.y=e.yaw
+      pose(e.body,level,game,dt,e)
+      sync(e.body,groups)
     })
     pickups.forEach((obj,i)=>{
       obj.visible=!game.pickups[i].taken
@@ -210,12 +301,13 @@ export function viewport(canvas,onFrame) {
       l.decay=1.6
     })
     torch.position.copy(eye)
-    torch.intensity=game.flash ? 105 : 12
+    torch.intensity=game.flash ? 24 : 5
     rim.intensity=level.rooms.length ? .38 : 1.9
     scene.fog.density=playing?.022:.002
     camera.far=playing?85:2000
     camera.updateProjectionMatrix()
-    renderer.render(scene,camera)
+    if(post) post.draw(scene,camera,game.time)
+    else renderer.render(scene,camera)
     onFrame({game,playing,clock,triangles:renderer.info.render.triangles})
   }
   new ResizeObserver(()=>{
@@ -232,6 +324,7 @@ export function viewport(canvas,onFrame) {
   window.addEventListener('keydown',e=>{
     if (!playing || e.target.matches('input,textarea,select')) return
     if(e.code==='Escape') stop()
+    if(e.code==='KeyF'&&!e.repeat) fire(game,level)
     if (e.code==='Space'||e.code.startsWith('Arrow')) e.preventDefault()
     keys.add(e.code)
   })
@@ -240,8 +333,9 @@ export function viewport(canvas,onFrame) {
   canvas.addEventListener('pointerdown',e=>{
     if(!playing || e.button!==0) return
     if(document.pointerLockElement!==canvas) canvas.requestPointerLock?.()?.catch(()=>{})
-    else fire(game,level)
+    else {keys.add('Mouse0');fire(game,level)}
   })
+  window.addEventListener('pointerup',()=>keys.delete('Mouse0'))
   document.addEventListener('mousemove',e=>{
     if(!playing || (document.pointerLockElement!==canvas && !(e.buttons&1))) return
     game.yaw+=e.movementX*.0025

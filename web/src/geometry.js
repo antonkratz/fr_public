@@ -1,10 +1,12 @@
 // Geometry operators adapted from genmesh.cpp and genscene.cpp.
 // Coordinates and rotations stay in Werk space until the renderer flips Z.
 import * as T from 'three'
+import {srt} from './animation.js'
+import {bitmapReader,hash} from './bitmap.js'
+import {modify,meshOp,transfer} from './mesh.js'
 const M = T.Matrix4, V = T.Vector3, tau = Math.PI*2
 const vec = (a,i=0) => new V().fromArray(a,i)
 const rotation = (x,y,z) => new M().makeRotationFromEuler(new T.Euler(x*tau,y*tau,z*tau,'ZYX'))
-const srt = (f,i=0) => rotation(f[i+3],f[i+4],f[i+5]).scale(vec(f,i)).setPosition(vec(f,i+6))
 const clamp = x => Math.max(0, Math.min(1,x))
 const segments = n => Math.min(48,Math.max(1,n||1))
 const part = (data,m=new M()) => ({...data,m})
@@ -20,9 +22,48 @@ export function bounds(items) {
   return b
 }
 
+// A collision cube is also a mesh. Retain the individual cells when bending
+// ramps and corners so physics follows the curve instead of cutting across it.
+function cells(item) {
+  if(item.cells) return item.cells
+  const {box,grid=[1,1,1]}=item
+  const [nx,ny,nz]=grid.map(n=>Math.max(1,Math.min(16,n)))
+  const result=[]
+  for(let z=0;z<nz;z++) for(let y=0;y<ny;y++) for(let x=0;x<nx;x++) {
+    const points=[]
+    for(let k=0;k<8;k++) {
+      const t=new V((x+(k&1))/nx,(y+((k>>1)&1))/ny,(z+(k>>2))/nz)
+      points.push(box.max.clone().sub(box.min).multiply(t).add(box.min))
+    }
+    result.push(points)
+  }
+  return result
+}
+
+function collisionBox(points) {
+  const box=new T.Box3().setFromPoints(points)
+  const center=box.getCenter(new V())
+  // Six inward-facing planes per cell, as in KKriegerCell::Init.
+  box.planes=[]
+  for(const [i,j,k] of [[0,1,4],[2,6,3],[0,2,1],[4,5,6],[0,4,2],[1,3,5]]) {
+    const plane=new T.Plane().setFromCoplanarPoints(points[i],points[j],points[k])
+    if(plane.distanceToPoint(center)<0) plane.negate()
+    if(plane.normal.lengthSq()>.9) box.planes.push(plane)
+  }
+  return box
+}
+
 function vertices(items, edit) {
   const v = new V()
   return items.map(item=>{
+    if(item.box) {
+      const grid=cells(item).map(cell=>cell.map(p=>{
+        const v=p.clone().applyMatrix4(item.m)
+        edit(v)
+        return v
+      }))
+      return part({...item,cells:grid,box:new T.Box3().setFromPoints(grid.flat())})
+    }
     if (!item.geo) return item
     const geo = item.geo.clone().applyMatrix4(item.m)
     const p = geo.attributes.position
@@ -52,12 +93,16 @@ function bend(items,{f,u,code}) {
   let lo = f[21], hi = f[22]
   if (mode&2) {
     lo = Infinity; hi = -Infinity
-    for (const {geo,m} of items) if (geo) {
-      const p = geo.attributes.position
-      for (let i=0;i<p.count;i++) {
-        const t = temp.fromBufferAttribute(p,i).applyMatrix4(m).dot(axis)
-        lo = Math.min(lo,t); hi = Math.max(hi,t)
-      }
+    function include(v,m) {
+      const t=v.applyMatrix4(m).dot(axis)
+      lo=Math.min(lo,t); hi=Math.max(hi,t)
+    }
+    for(const item of items) {
+      const {geo,m}=item
+      if(item.box) for(const cell of cells(item)) for(const v of cell) include(temp.copy(v),m)
+      if(!geo) continue
+      const p=geo.attributes.position
+      for(let i=0;i<p.count;i++) include(temp.fromBufferAttribute(p,i),m)
     }
   }
   return vertices(items,v=>{
@@ -77,8 +122,34 @@ function volume(box,mode) {
 }
 
 export function compile(doc,root) {
-  const stores = (doc.library||doc).names
+  const source=doc.library||doc, stores = source.names
+  const campaign=!!stores.get('101') && (root===stores.get('101') || root===stores.get('5r2-scene-000') ||
+    doc.ops.some(o=>o.store===stores.get('101')))
+  let settings=campaign?stores.get('5r2-scene-000')?.inputs[0]?.inputs.find(i=>i.code===16):null
+  if(campaign&&!settings) settings=source.ops.findLast(o=>o.code===16&&o.u[32])
   const cache = new Map(), active = new Set(), skipped = new Set(), used = new Set()
+  const read=bitmapReader(doc,64,skipped)
+  let viewport,post
+  // Image processing graphs can reuse one viewport on several branches.
+  const passes=new Map()
+  function pipeline(op) {
+    if(!op) return null
+    if(passes.has(op)) return passes.get(op)
+    passes.set(op,null)
+    let node
+    if(op.code===1) node=pipeline(stores.get(op.links[0]))
+    else if(op.code>=0xe2&&op.code<=0xe8) {
+      used.add(op)
+      node={op,inputs:op.inputs.map(pipeline)}
+    } else if(op.code===2||op.code===3) node=pipeline(op.inputs[0])
+    else {
+      if(viewport && op!==viewport) skipped.add('Multiple viewport sources')
+      if(!viewport) viewport=op
+      node=null
+    }
+    passes.set(op,node)
+    return node
+  }
   let work = 0, vertexWork = 0
   function visit(op) {
     if (!op) return []
@@ -86,7 +157,7 @@ export function compile(doc,root) {
     if (active.has(op) || active.size>512) throw Error('Invalid link chain at #'+op.id)
     active.add(op)
     used.add(op)
-    const result = evaluate(op)
+    const result = evaluate(meshOp(op))
     work += result.length+1
     if (work>3000000) throw Error('Scene is too large')
     active.delete(op)
@@ -106,21 +177,69 @@ export function compile(doc,root) {
       case 1:
         if (!stores.has(links[0])) skipped.add('Load '+links[0])
         return visit(stores.get(links[0]))
-      case 2: case 3: case 0xcb: case 0xcd: return first()
+      case 2: case 3: return first()
+      case 5: case 6: case 10: case 11: case 14:
+        return [part({control:op,children:all()})]
+      case 7: {
+        const event=stores.get(links[0])
+        return [...all(),part({control:op,children:visit(event?.inputs[0])})]
+      }
+      case 0xe2: case 0xe3: case 0xe4: case 0xe5: case 0xe6: case 0xe7: case 0xe8:
+        post=pipeline(op)
+        return viewport?visit(viewport):[]
+      case 0xf0: viewport=op;return all()
+      case 8: {
+        const items=first()
+        // Portals have a delay on their aperture, not on the adjoining sector.
+        return items.map(i=>i.portal||i.control&&!i.delay?{...i,delay:op}:i)
+      }
+      case 9: return inputs.map((input,index)=>part({control:op,index,children:visit(input)}))
+      case 12: return [...all(),part({sample:op})]
+      case 0x61: return [part({control:op,print:true,children:all()})]
+      case 13: case 18: return all()
+      case 20: return [...all(),part({splash:op})]
+      case 0x63: return [part({emitter:op})]
+      case 0x64: return [part({system:op})]
+      case 0xc6: return [part({control:op,camera:true,children:all()})]
+      case 0xc5: {
+        const children=first()
+        if(u[1]>4096) throw Error('Particle limit')
+        return Array.from({length:u[1]},(_,index)=>part({control:op,index,children}))
+      }
+      case 16: settings=op; return all()
+      case 21: {
+        let pending=true
+        return all().map(i=>{
+          if(!pending||!i.enemy) return i
+          pending=false
+          return {...i,kill:u[0],spawnSwitch:u[1],flags:i.flags|u[2]}
+        })
+      }
+      case 0xcb: return first().map(i=>({...i,sector:op.name}))
+      case 0xcd: return [...first(),part({portal:op})]
       case 0x92: case 0xc1: return all()
       case 0x81: {
         const geo = new T.BoxGeometry(1,1,1,...Array.from(u.slice(0,3),segments))
-        if (u[3]&8) {
-          const uv = geo.attributes.uv, n = geo.attributes.normal
-          for (let i=0;i<uv.count;i++) {
-            uv.setXY(i,uv.getX(i)*f[n.getX(i)?6:4],uv.getY(i)*f[n.getY(i)?6:5])
-          }
+        const {uv,position:p,normal:n}=geo.attributes
+        const vertices=new Uint8Array(p.count),faces=new Uint8Array(geo.index.count/3)
+        const [sx,sy,sz]=u[3]&8?f.slice(4,7):[1,1,1]
+        for(let i=0;i<p.count;i++) {
+          const x=p.getX(i),y=p.getY(i),z=p.getZ(i)
+          const a=n.getX(i),b=n.getY(i),c=n.getZ(i)
+          vertices[i]=(x===-.5?1:x===.5?2:0)|(y===-.5?4:y===.5?8:0)|(z===-.5?16:z===.5?32:0)
+          const offset=u[3]&2?(c<0?sz:a>0?sz+sx:c>0?2*sz+sx:0):0
+          uv.setXY(i,offset+(a?(a*z+.5)*sz:((b?1:-c)*x+.5)*sx),b?(.5-b*z)*sz:(.5-y)*sy)
+        }
+        for(let i=0;i<faces.length;i++) {
+          const j=geo.index.getX(i*3)
+          faces[i]=n.getX(j)?(n.getX(j)>0?2:1):n.getY(j)?(n.getY(j)>0?8:4):(n.getZ(j)>0?32:16)
         }
         if (u[3]&4) geo.translate(0,.5,0)
         const out = primitive(geo)
+        Object.assign(out[0],{vertices,faces})
         if (u[3]&48) {
           geo.computeBoundingBox()
-          out.push(volume(geo.boundingBox,((u[3]>>4)&3)-1 | ((u[3]>>4)&4)))
+          out.push(volume(geo.boundingBox,((u[3]>>4)&3)-1 | ((u[3]>>4)&12)))
         }
         return transform(out,srt(f,4))
       }
@@ -128,30 +247,44 @@ export function compile(doc,root) {
       case 0x83: return primitive(new T.TorusGeometry(f[2],f[3],segments(u[1]),segments(u[0])))
       case 0x84: return primitive(new T.SphereGeometry(.5,segments(u[0]),segments(u[1])))
       case 0x9d: return primitive(new T.PlaneGeometry(1,1,segments(u[1]),segments(u[2])).rotateX(-Math.PI/2))
-      case 0xc0: case 0xc3: return transform(all(),srt(f))
-      case 0x88:
-        if (u[0]) { skipped.add('Selection masks'); return first() }
-        return transform(first(),srt(f,1))
-      case 0x89: {
-        if (u[10]!==5 || u[11]!==5) { skipped.add(code); return first() }
-        const m = srt(f,1), v = new V()
-        return first().map(item=>{
-          if (!item.geo) return item
-          const geo = item.geo.clone(), uv = geo.attributes.uv
-          for(let i=0;i<uv.count;i++) {
-            v.set(uv.getX(i),uv.getY(i),0).applyMatrix4(m)
-            uv.setXY(i,v.x,v.y)
-          }
-          return {...item,geo}
-        })
+      case 0xc0: case 0xc3:
+        return op.animations?[part({control:op,children:all()})]:transform(all(),srt(f))
+      case 0xc7: return inputs.map((input,index)=>part({control:op,index,children:visit(input)}))
+      case 0xc8: case 0xc9: return [part({control:op,children:first()})]
+      case 0xce: {
+        const half=vec(f,4).multiplyScalar(.5)
+        return [...first(),part({box:new T.Box3(half.clone().negate(),half),mode:1,physics:op})]
       }
+      case 0x88:
+        return u[0]?modify(first(),op,read):transform(first(),srt(f,1))
+      case 0x85: case 0x86: case 0x87: case 0x8e: case 0x8f: case 0x90: case 0x91:
+      case 0x93: case 0x94: case 0x9a: case 0xa3: case 0xa5: case 0xa8: case 0xad:
+        return modify(first(),op,read)
+      case 0x8c: return first() // Primitives are already triangulated.
+      case 0x8a: return first().map(i=>i.geo?{...i,flat:!!u[2]}:i)
+      case 0xaf: return [part({slot:{color:u[3],power:f[4],range:f[5]}},new M().setPosition(vec(f)))]
+      case 0xb0: return first().map(i=>i.geo?{...i,shadow:!!u[0]}:i)
+      case 0x89: return transfer(first(),op)
       case 0x95: case 0xc2: {
         const source = first(), out = [], step = srt(f), m = new M()
         if (source.length*u[9]>150000 || u[9]>4096) throw Error('Multiply limit at #'+op.id)
-        if (u[10]) skipped.add('Multiply flags')
+        const local=new M(),spin=f.length>=16?rotation(...f.slice(13,16)):new M()
         for (let i=0;i<u[9];i++) {
-          for (const item of source) out.push(part(item,m.clone().multiply(item.m)))
-          m.multiply(step)
+          for (const item of source) {
+            const copy=part(item,m.clone().multiply(local).multiply(item.m))
+            if(item.geo && i && (u[10]&1 || f[16])) {
+              copy.geo=item.geo.clone()
+              const {position:p,uv,normal}=copy.geo.attributes
+              for(let j=0;j<p.count;j++) {
+                if(u[10]&1) uv.setXY(j,uv.getX(j)+i*f[11],uv.getY(j)+i*f[12])
+                if(f[16]) for(let k=0;k<3;k++) p.array[3*j+k]+=i*f[16]*normal.array[3*j+k]
+              }
+            }
+            out.push(copy)
+          }
+          if(u[10]&2) m.copy(srt(f.slice(0,9).map((v,k)=>k<3?1+(v-1)*hash(i,k,op.id):v*(2*hash(i,k,op.id)-1))))
+          else m.multiply(step)
+          local.multiply(spin)
         }
         return out
       }
@@ -164,15 +297,21 @@ export function compile(doc,root) {
       }
       case 0x9c: {
         const box = new T.Box3().setFromPoints([new V(f[0],f[2],f[4]),new V(f[1],f[3],f[5])])
-        return [...first(),volume(box,u[6])]
+        const item={...volume(box,u[6]),grid:Array.from(u.slice(7,10))}
+        if((u[6]&3)===2) {
+          item.zone=op
+          if(links[0]) item.visual=visit(stores.get(links[0])?.inputs[0])
+        }
+        return [...first(),item]
       }
       case 0xa7: {
         const items = first()
-        return [...items,volume(bounds(items).expandByScalar(f[0]),u[1])]
+        return [...items,{...volume(bounds(items).expandByScalar(f[0]),u[1]),grid:Array.from(u.slice(2,5))}]
       }
       case 0xc4: return [part({light:u[8]&0xffffff, power:f[9],range:f[10]},new M().setPosition(vec(f,3)))]
       case 0x13: return [part({spawn:u[3],yaw:f[4]},new M().setPosition(vec(f)))]
-      case 0x11: return [part({enemy:first(),speed:f[6],notice:f[7],life:u[10]},rotation(...f.slice(0,3)).setPosition(vec(f,3)))]
+      case 0x11: return [part({enemy:first(),death:visit(inputs[1]),speed:f[6],notice:f[7],life:u[10],monster:op,
+        flags:u[9],kill:u[17],spawnSwitch:u[28]},rotation(...f.slice(0,3)).setPosition(vec(f,3)))]
       // Web extensions use the same input and transform convention.
       case 0x200: return [part({pickup:true},new M().setPosition(vec(f)))]
       case 0x201: return [part({motion:first(),spin:vec(f),bounce:f[3],rate:f[4]})]
@@ -184,12 +323,29 @@ export function compile(doc,root) {
     }
   }
   const items = visit(root)
-  const solids = [], rooms = [], spawns = []
+  const events=[],systems=new Map()
+  if(campaign) {
+    for(const op of source.ops) if(op.code===18) {
+      events[op.u[0]]=op.links.map(name=>{
+        const event=stores.get(name)
+        if(!event) return null
+        return {items:visit(event.inputs[0]),duration:event.f[0]}
+      })
+    }
+    for(const item of visit(stores.get('particles-systems'))) if(item.system) systems.set(item.system.u[0],item.system)
+  }
+  for(const item of items) if(item.system) systems.set(item.system.u[0],item.system)
+  const solids = [], rooms = [], spawns = [], shotOnly=[],extraRooms=[]
   for (const item of items) {
-    if (item.box && !(item.mode&4) && (item.mode&3)<2 && !item.box.isEmpty())
-      (item.mode&1 ? solids : rooms).push(item.box.clone().applyMatrix4(item.m))
+    if (item.box && (item.mode&3)<2 && !item.box.isEmpty()) {
+      const list=item.mode&4?(item.mode&1?shotOnly:extraRooms):item.mode&1?solids:rooms
+      const parts=item.cells||cells({box:item.box})
+      for(const cell of parts) list.push(collisionBox(cell.map(v=>v.clone().applyMatrix4(item.m))))
+    }
     if (item.spawn!==undefined) spawns.push({zone:item.spawn,position:point(item),yaw:item.yaw})
   }
   spawns.sort((a,b)=>a.zone-b.zone)
-  return {items,solids,rooms,spawns,skipped,used}
+  const win=campaign?source.ops.find(o=>o.code===9 && o.u[0]===2 && o.inputs[0]?.code===11 && o.inputs[0].u[1]===4):null
+  return {items,solids,rooms,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,
+    viewport,post,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
 }
