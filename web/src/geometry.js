@@ -332,7 +332,7 @@ export function compile(doc,root) {
         const items = first()
         return [...items,{...volume(bounds(items).expandByScalar(f[0]),u[1]),grid:Array.from(u.slice(2,5))}]
       }
-      case 0xc4: return [part({light:u[8]&0xffffff, power:f[9],range:f[10]},new M().setPosition(vec(f,3)))]
+      case 0xc4: return [part({light:u[8]&0xffffff,lightFlags:u[6],power:f[9],range:f[10]},new M().setPosition(vec(f,3)))]
       case 0x13: return [part({spawn:u[3],yaw:f[4]},new M().setPosition(vec(f)))]
       case 0x11: return [part({enemy:first(),death:visit(inputs[1]),speed:f[6],notice:f[7],life:u[10],monster:op,
         flags:u[9],kill:u[17],spawnSwitch:u[28]},rotation(...f.slice(0,3)).setPosition(vec(f,3)))]

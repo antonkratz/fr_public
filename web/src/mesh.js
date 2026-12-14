@@ -191,8 +191,9 @@ export function modify(items,op,read) {
     }
     const {position:p,uv,normal}=geo.attributes
     const mat=code===0xad?null:srt(f,1)
+    // Mesh_Color accumulates irradiance. Unlit vertices start at black.
     if(code===0xad&&!geo.attributes.color)
-      geo.setAttribute('color',new T.BufferAttribute(new Float32Array(p.count*3).fill(1),3))
+      geo.setAttribute('color',new T.BufferAttribute(new Float32Array(p.count*3),3))
     for(let i=0;i<p.count;i++) {
       if(code!==0xad&&!selected(item.vertices?.[i],u[0])) continue
       const v=at(p,i),n=at(normal,i)

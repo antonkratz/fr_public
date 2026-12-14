@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync,readdirSync} from 'node:fs'
-import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Color,DataTexture} from 'three'
+import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Color,DataTexture,PointLight} from 'three'
 import {readWerk} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
 import {fromStore,template,projectDoc,extendClasses} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
+import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
 import {introSequence,loadShot} from './src/intro.js'
 import {effects} from './src/effects.js'
 
@@ -330,6 +331,38 @@ test('flat bump inputs, HSV and the contrast curve match the Werk operators',()=
   assert.deepEqual(pixel('bump'),pixel('base'))
   assert.deepEqual(pixel('gray'),[128,128,128])
   assert.deepEqual(pixel('contrast'),[16,1,0])
+})
+
+test('corridor lighting starts at black and preserves the project lamps and shadow flags',()=>{
+  const wall=level.items.find(i=>i.sector==='sc.ro02'&&i.material==='mat.bricks.big02')
+  const baked=wall.geo.attributes.color.array
+  assert.equal(Math.min(...baked),0)
+  assert.ok(Math.max(...baked)>.1&&Math.max(...baked)<.2)
+  const lights=level.items.filter(i=>i.sector==='sc.ro02'&&i.light!==undefined)
+  assert.equal(lights.length,2)
+  assert.ok(lights.every(l=>l.lightFlags&2))
+  const lamps=lampPositions(level.items,doc.names)
+  const camera=new PerspectiveCamera()
+  camera.position.set(0,2,21)
+  camera.updateMatrixWorld()
+  lamps.update(camera)
+  assert.ok(lamps.positions.some(p=>p.z===-5&&p.w>0))
+})
+
+test('Werk lights use raw RGB, projected size, frustum culling and distance fade',()=>{
+  const camera=new PerspectiveCamera(70,1,.1,85)
+  const lights=[[2,1],[8,-40],[1,-10],[16,-46],[5,-8]].map(([range,z])=>({
+    range,pos:new Vector3(0,0,z),light:0x808040,power:.5
+  }))
+  const pool=lights.map(()=>new PointLight())
+  updateLights(lights,pool,camera)
+  assert.deepEqual(pool.slice(0,3).map(l=>l.position.z),[1,-8,-40])
+  assert.deepEqual(pool[0].color.toArray(),colorBytes(0x808040))
+  assert.equal(pool[2].intensity,Math.PI*.25)
+  assert.equal(pool.at(-1).intensity,0)
+  camera.rotation.y=Math.PI
+  updateLights(lights,pool,camera)
+  assert.equal(pool.filter(l=>l.intensity>0).length,1)
 })
 
 test('corridor brick and tile layers preserve contrast without white clipping',()=>{

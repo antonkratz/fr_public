@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/three.module.min.js"}}</script>
+<canvas width="256" height="256"></canvas>
+<pre></pre>
+<script>
+window.onerror=(message)=>{document.body.dataset.result='fail';document.querySelector('pre').textContent=message}
+</script>
+<script type="module">
+import * as T from 'three'
+import {legacyMaterial} from '/lighting.js'
+import {shadowRenderer} from '/shadows.js'
+
+const canvas=document.querySelector('canvas'),renderer=new T.WebGLRenderer({canvas,antialias:false,stencil:true,preserveDrawingBuffer:true})
+renderer.setSize(256,256,false)
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(50,1,.1,100)
+camera.position.set(0,5,9);camera.lookAt(0,0,0);camera.updateProjectionMatrix()
+const shadows=shadowRenderer(renderer,{scale:.5})
+const mat=legacyMaterial(new T.MeshPhongMaterial({color:0xffffff,side:T.DoubleSide}),[.04,.04,.04],true,[1,1,1],true,shadows.uniforms)
+const floor=new T.Mesh(new T.PlaneGeometry(12,12),mat)
+floor.rotation.x=-Math.PI/2;scene.add(floor)
+const cube=new T.Mesh(new T.BoxGeometry(1.5,2,1.5),mat)
+cube.position.y=1;cube.castShadow=true;scene.add(cube)
+const light=new T.PointLight(0xffffff,Math.PI,15,0)
+light.position.set(2,4,3);scene.add(light)
+function render(pool=[light],flags=[{lightFlags:2}]) {
+  camera.projectionMatrix.elements[10]=-1;camera.projectionMatrix.elements[14]=-2*camera.near
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
+  shadows.draw(scene,camera,pool,flags)
+  camera.updateProjectionMatrix()
+  renderer.render(scene,camera)
+}
+function color(x,z) {
+  const v=new T.Vector3(x,0,z).project(camera),a=new Uint8Array(4),gl=renderer.getContext()
+  gl.readPixels(Math.floor((v.x+1)*128),Math.floor((v.y+1)*128),1,1,gl.RGBA,gl.UNSIGNED_BYTE,a)
+  return [...a]
+}
+const pixel=(x,z)=>color(x,z)[0]
+render()
+const shadow=pixel(-.7,-1),lit=pixel(2,-1)
+cube.position.x=4;render()
+const moved=pixel(-.7,-1)
+cube.position.x=0;render()
+shadows.uniforms.indices.value.set(-1,-1,-1,-1);renderer.render(scene,camera)
+const without=pixel(-.7,-1)
+cube.scale.z=-1;render()
+const mirrored=pixel(-.7,-1)
+camera.position.set(-.65,.18,-.9);camera.lookAt(-.8,0,-1.15);camera.updateMatrixWorld()
+render()
+const inside=pixel(-.8,-1.15)
+shadows.uniforms.indices.value.set(-1,-1,-1,-1);renderer.render(scene,camera)
+const insideWithout=pixel(-.8,-1.15)
+camera.position.set(0,5,9);camera.lookAt(0,0,0);camera.updateMatrixWorld()
+scene.remove(light)
+const others=Array.from({length:3},()=>new T.PointLight(0xffffff,1e-8,15,0))
+for(const other of others) other.position.copy(light.position)
+scene.add(...others,light)
+render([...others,light],Array.from({length:4},()=>({lightFlags:2})))
+const fourth=pixel(-.7,-1)
+scene.remove(...others)
+const fill=new T.PointLight(0xff0000,Math.PI/4,15,0)
+fill.position.copy(light.position);scene.add(fill)
+render([light,fill],[{lightFlags:2},{lightFlags:0}])
+const mixed=color(-.7,-1)
+render([light,fill],[{lightFlags:0},{lightFlags:0}])
+const disabled=pixel(-.7,-1)
+const values={shadow,lit,moved,without,mirrored,inside,insideWithout,fourth,mixed,disabled}
+document.querySelector('pre').textContent=JSON.stringify(values)
+document.body.dataset.result=shadow<without/2 && lit>shadow*2 && moved>shadow*2 &&
+  mirrored<without/2 && inside<insideWithout/2 && fourth<without/2 &&
+  mixed[0]>mixed[1]+10 && disabled>shadow*2?'pass':'fail'
+</script>

@@ -5,17 +5,19 @@ import {bitmapReader,materialMap} from './bitmap.js'
 import {createGame,direction,tick,fire} from './game.js'
 import {pose,updateScripts} from './runtime.js'
 import {effects} from './effects.js'
-import {compositor} from './post.js'
+import {compositor,lampGlow} from './post.js'
 import {animate} from './animation.js'
 import {softwareRenderer} from './software.js'
 import {introSequence,loadShot} from './intro.js'
+import {legacyMaterial,colorBytes,updateLights,lampPositions} from './lighting.js'
+import {shadowRenderer} from './shadows.js'
 
 const V = T.Vector3
 const flip = v => new V(v.x,v.y,-v.z)
 const place = m => new V().setFromMatrixPosition(m)
 const tau = Math.PI*2
 
-function surfaces(doc,report) {
+function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
   const stores=(doc.library||doc).names
   const size=128
   const read = bitmapReader(doc,size,report)
@@ -42,7 +44,9 @@ function surfaces(doc,report) {
     // The title's letter planes use separate distorted glyphs as cutout masks.
     const letter=!custom&&tex&&tex.width===size&&op.links[0]?.match(/^[rt]\.kkrieger\.([krieg]2?)(?:back01)?$/)
     const glyph=letter&&stores.get('r.kkrieger.'+letter[1])
-    const glow = custom?op.f[1]:(key?.includes('glow')?1.5:0)
+    const werk=legacy&&!custom&&op?.code===0xd0&&!glyph
+    const flags=werk?op.u[48]:0
+    const glow = custom?op.f[1]:(!werk&&key?.includes('glow')?1.5:0)
     const color = new T.Color(custom?op.u[0]&0xffffff:glow?0xffbb79:tex?0xffffff:0x87909c)
     const mat = new T.MeshPhongMaterial({color,side:T.DoubleSide,shininess:24,specular:0x262320,
       emissive:color,emissiveIntensity:glow})
@@ -58,13 +62,21 @@ function surfaces(doc,report) {
         mat.alphaTest=.45
         mat.emissiveIntensity=1.25
       }
-      mat.map=texture(tex.data,tex.width,tex.repeat,T.SRGBColorSpace)
+      mat.map=texture(tex.data,tex.width,tex.repeat,werk?T.NoColorSpace:T.SRGBColorSpace)
       const normal=!custom&&stores.get(op.links[4])
       if(normal) {
-        mat.normalMap=texture(read(normal),size,1,T.NoColorSpace)
+        const scale=werk&&(op.u[56]&0x3000)===0x1000?op.f[60]:1
+        mat.normalMap=texture(read(normal),size,scale,T.NoColorSpace)
         mat.normalScale.set(.65,.65)
       }
       if(glow||glyph) mat.emissiveMap=mat.map
+    }
+    if(werk) {
+      const lit=!!(flags&2)&&!(flags&0x8000)
+      mat.specular.setScalar(flags&0x200?(op.u[52]>>>24)/255:0)
+      mat.shininess=Math.max(1,op.f[51]||32)
+      mat.userData.castShadow=!!(flags&4)
+      legacyMaterial(mat,colorBytes(op.u[53]),lit,colorBytes(op.u[52]),true,shadows?.uniforms,lamps?.positions)
     }
     cache.set(key,mat)
     return mat
@@ -81,13 +93,22 @@ function batches(items,material) {
     const id = [mat.id,cell,Object.keys(geo.attributes).sort().join(),shadow,!!flat].join('@')
     if (!sets.has(id)) {
       const surface=colors||flat?Object.assign(mat.clone(),{vertexColors:colors,flatShading:!!flat}):mat
+      // three.js does not copy shader callbacks when cloning a material.
+      surface.onBeforeCompile=mat.onBeforeCompile
+      surface.customProgramCacheKey=mat.customProgramCacheKey
       sets.set(id,{mat:surface,parts:[],shadow})
     }
-    sets.get(id).parts.push(geo.clone().applyMatrix4(m))
+    const part=geo.clone().applyMatrix4(m)
+    if(colors&&!mat.userData.legacyLighting) {
+      // Ordinary Phong previews use a multiplicative vertex tint.
+      const data=part.attributes.color.array
+      for(let i=0;i<data.length;i++) data[i]+=1
+    }
+    sets.get(id).parts.push(part)
   }
   for(const {mat,parts,shadow} of sets.values()) {
     const merged = parts.length===1?parts[0]:mergeGeometries(parts)
-    if(merged) group.add(Object.assign(new T.Mesh(merged,mat),{castShadow:shadow!==false,receiveShadow:true}))
+    if(merged) group.add(Object.assign(new T.Mesh(merged,mat),{castShadow:shadow!==false&&!!mat.userData.castShadow,receiveShadow:true}))
   }
   return group
 }
@@ -119,7 +140,7 @@ export function viewport(canvas,onFrame) {
   const orbit = new OrbitControls(camera,canvas)
   const keys = new Set()
   let scene, world, level, game, lights, pool, motions, actors, pickups, torch, rim
-  let stageNodes,collectibles,drawEffects,templates,material,post,caption
+  let stageNodes,collectibles,drawEffects,templates,material,post,caption,legacy,shadows,lamps,introMaterial
   function instance(items) {
     if(!templates.has(items)) templates.set(items,batches(items,material))
     return templates.get(items).clone()
@@ -166,6 +187,7 @@ export function viewport(canvas,onFrame) {
     endIntro()
     if (!scene) return
     post?.dispose()
+    shadows?.dispose()
     caption?.remove()
     disposeScene(scene)
     keys.clear()
@@ -174,7 +196,8 @@ export function viewport(canvas,onFrame) {
     clear()
     level=result
     sequence=result.campaign&&!doc.custom&&introSequence(doc)
-    post=gl&&level.post?compositor(renderer,level):null
+    legacy=!doc.custom&&(level.campaign||level.items.some(i=>i.slot))
+    post=gl&&(level.post?compositor(renderer,level):legacy?lampGlow(renderer):null)
     if(!gl) level.skipped.add('Canvas 2D uses simplified lighting and omits postprocessing and particle effects')
     scene=new T.Scene()
     scene.background=new T.Color(0x111720)
@@ -184,7 +207,10 @@ export function viewport(canvas,onFrame) {
     scene.add(world)
     motions=[]; actors=[]; pickups=[]; lights=[]; pool=[]
     bitmap=!!preview
-    material=surfaces(doc,result.skipped)
+    shadows=gl&&legacy?shadowRenderer(renderer):null
+    lamps=gl&&legacy?lampPositions(level.items,doc.names):null
+    material=surfaces(doc,result.skipped,legacy,shadows,lamps)
+    introMaterial=sequence&&surfaces(doc,result.skipped)
     templates=new Map()
     game=createGame(level,result.spawns[0]||{position:new V(),yaw:0})
     caption=null
@@ -234,7 +260,7 @@ export function viewport(canvas,onFrame) {
         }
       }
     }
-    for(let i=0;i<Math.min(software?3:5,lights.length);i++) {
+    for(let i=0;i<Math.min(legacy?4:software?3:5,lights.length);i++) {
       const light=new T.PointLight()
       pool.push(light)
       scene.add(light)
@@ -242,7 +268,8 @@ export function viewport(canvas,onFrame) {
     torch=new T.PointLight(0xffe2c4,6,15,1)
     rim=new T.DirectionalLight(0xfff2dc,1.8)
     rim.position.set(3,8,4)
-    scene.add(torch,rim,new T.HemisphereLight(0xc7ddff,0xb07a6b,doc.custom?1.15:.95))
+    scene.add(torch)
+    if(!legacy) scene.add(rim,new T.HemisphereLight(0xc7ddff,0xb07a6b,doc.custom?1.15:.95))
     clock=0
     reset(result.spawns[0])
   }
@@ -311,7 +338,7 @@ export function viewport(canvas,onFrame) {
       if(!data) return play(intro.spawn)
       const stage=new T.Scene()
       stage.background=new T.Color(0x080a0f)
-      const objects=batches(data.items,material)
+      const objects=batches(data.items,introMaterial)
       objects.scale.z=-1
       stage.add(objects,new T.HemisphereLight(0xfff4e4,0x938391,1.2))
       for(const item of data.items) if(item.light!==undefined) {
@@ -394,24 +421,36 @@ export function viewport(canvas,onFrame) {
       obj.position.y=game.pickups[i].position.y+.18*Math.sin(clock*3)
     })
     const eye=camera.position
-    lights.sort((a,b)=>a.pos.distanceToSquared(eye)-b.pos.distanceToSquared(eye))
-    pool.forEach((l,i)=>{
-      const p=lights[i]
-      l.position.copy(p.pos)
-      l.color.setHex(p.light)
-      l.intensity=p.power*42
-      l.distance=p.range
-      l.decay=1.6
-    })
-    torch.position.copy(eye)
-    torch.intensity=game.flash ? 12 : 2.5
-    rim.intensity=level.rooms.length ? .38 : 1.9
-    scene.fog.density=playing?.022:.002
     camera.far=playing?85:2000
     camera.updateProjectionMatrix()
-    if(post) post.draw(scene,camera,game.time)
-    else renderer.render(scene,camera)
-    onFrame({game,playing,clock,triangles:renderer.info.render.triangles,cpu:!gl})
+    if(legacy) {
+      updateLights(lights,pool,camera)
+      lamps?.update(camera)
+    } else {
+      lights.sort((a,b)=>a.pos.distanceToSquared(eye)-b.pos.distanceToSquared(eye))
+      pool.forEach((l,i)=>{
+        const p=lights[i]
+        l.position.copy(p.pos)
+        l.color.setHex(p.light)
+        l.intensity=p.power*42
+        l.distance=p.range
+        l.decay=1.6
+      })
+    }
+    torch.position.copy(eye)
+    torch.intensity=legacy?(game.flash?1:0):game.flash?12:2.5
+    rim.intensity=level.rooms.length ? .38 : 1.9
+    scene.fog.density=legacy?.004:playing?.022:.002
+    if(shadows) {
+      // Keep the extruded caps inside the far plane for depth-fail stencil.
+      camera.projectionMatrix.elements[10]=-1
+      camera.projectionMatrix.elements[14]=-2*camera.near
+      shadows.draw(scene,camera,pool,lights)
+      camera.updateProjectionMatrix()
+    }
+    if(!post) renderer.render(scene,camera)
+    const triangles=post?post.draw(scene,camera,game.time):renderer.info.render.triangles
+    onFrame({game,playing,clock,triangles,cpu:!gl})
   }
   new ResizeObserver(()=>{
     const {clientWidth:w,clientHeight:h}=canvas

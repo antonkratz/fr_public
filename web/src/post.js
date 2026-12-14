@@ -1,6 +1,48 @@
 import * as T from 'three'
 import {animate} from './animation.js'
 
+// Store 101 supplies just the scene. Approximate the game's threshold,
+// blur and warm screen blend in one pass over linear-light mip levels.
+export function lampGlow(renderer) {
+  const target=new T.WebGLRenderTarget(1,1,{colorSpace:T.SRGBColorSpace,
+    generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter})
+  const camera=new T.Camera(),size=new T.Vector2()
+  const mat=new T.ShaderMaterial({
+    depthTest:false,depthWrite:false,toneMapped:false,
+    uniforms:{frame:{value:target.texture},level:{value:0}},
+    vertexShader:'varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
+    fragmentShader:`
+      uniform sampler2D frame;
+      uniform float level;
+      varying vec2 v;
+      float glow(float lod) {
+        vec3 rgb=textureLod(frame,v,lod).rgb;
+        return max(0.,dot(rgb,vec3(.25,.5,.25))-.075);
+      }
+      void main() {
+        vec3 rgb=sRGBTransferOETF(textureLod(frame,v,0.)).rgb;
+        float halo=glow(level)+glow(level+1.)+.5*glow(level+2.);
+        // Keep the shadows cool and the lamps warm.
+        float luma=dot(rgb,vec3(.25,.5,.25));
+        rgb*=mix(vec3(.91,1.,1.07),vec3(1.35,1.3,1.05),smoothstep(.18,.74,luma));
+        vec3 warm=vec3(1.2,.76,.28)*halo;
+        gl_FragColor=vec4(rgb+warm*(1.-rgb),1.);
+      }`
+  })
+  const mesh=new T.Mesh(new T.PlaneGeometry(2,2),mat)
+  mesh.frustumCulled=false
+  return {draw(scene,view) {
+    renderer.getDrawingBufferSize(size)
+    target.setSize(size.x,size.y)
+    mat.uniforms.level.value=Math.max(1,Math.log2(size.y/64))
+    renderer.setRenderTarget(target)
+    try {renderer.render(scene,view)} finally {renderer.setRenderTarget(null)}
+    const triangles=renderer.info.render.triangles
+    renderer.render(mesh,camera)
+    return triangles
+  },dispose(){target.dispose();mesh.geometry.dispose();mat.dispose()}}
+}
+
 // One input texture per connected IPP branch. Keep render targets between
 // frames and release them when the editor switches to another graph.
 export function compositor(renderer,level) {
@@ -67,6 +109,7 @@ export function compositor(renderer,level) {
     const src=target()
     renderer.setRenderTarget(src)
     renderer.render(scene,view)
+    const triangles=renderer.info.render.triangles
     function run(node) {
       if(!node) return src
       if(cache.has(node)) return cache.get(node)
@@ -89,6 +132,7 @@ export function compositor(renderer,level) {
       return output
     }
     try {run(level.post)} finally {renderer.setRenderTarget(null)}
+    return triangles
   }
   return {draw,dispose(){for(const t of targets)t.dispose();quad.dispose();mat.dispose()}}
 }

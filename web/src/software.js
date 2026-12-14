@@ -98,7 +98,7 @@ export function softwareRenderer(canvas) {
         for(let c=0;c<3;c++) {
           const light=(u*a[i+5+c]+v*a[j+5+c]+w*a[k+5+c])*z
           const value=tex?tex[t+c]:255
-          const lit=mat.toneMapped?encode(linear[value]*light):value
+          const lit=mat.userData.legacyLighting?value*light:mat.toneMapped?encode(linear[value]*light):value
           out[4*p+c]=lit*fade+(17+7*c)*(1-fade)
         }
       }
@@ -147,6 +147,7 @@ export function softwareRenderer(canvas) {
     scene.traverseVisible(obj=>{
       if(!obj.isMesh||obj.isInstancedMesh||!frustum.intersectsObject(obj)) return
       const geo=obj.geometry,mat=obj.material,{position,uv,normal:n,color}=geo.attributes
+      const werk=mat.userData.legacyLighting
       const length=position.count*stride
       if(vertices.length<length*2) vertices=new Float32Array(length*2)
       const a=vertices
@@ -161,13 +162,22 @@ export function softwareRenderer(canvas) {
         if(-pos.z<near) crosses=true
         a[i+3]=uv?.getX(v)||0;a[i+4]=uv?.getY(v)||0
         dir.fromBufferAttribute(n,v).applyNormalMatrix(normal)
-        let r=.16,g=.16,b=.17
+        let r=werk?0:.16,g=werk?0:.16,b=werk?0:.17
         for(const {pos:l,light} of lights) {
+          if(!light.intensity) continue
           const x=l.x-pos.x,y=l.y-pos.y,z=l.z-pos.z,d=Math.hypot(x,y,z)
           if(d>=light.distance) continue
-          const amount=Math.abs(x*dir.x+y*dir.y+z*dir.z)/Math.max(.01,d)
-            *light.intensity*(1-(d/light.distance)**4)**2/(Math.PI*Math.max(.25,d**light.decay))
+          const falloff=werk?1-(d/light.distance)**2:(1-(d/light.distance)**4)**2/Math.max(.25,d**light.decay)
+          const amount=Math.abs(x*dir.x+y*dir.y+z*dir.z)/Math.max(.01,d)*light.intensity*falloff/Math.PI
           r+=amount*light.color.r;g+=amount*light.color.g;b+=amount*light.color.b
+        }
+        if(werk) {
+          for(let c=0;c<3;c++) {
+            const direct=werk.dynamic?werk.diffuse[c]*(c===0?r:c===1?g:b):0
+            const sum=werk.ambient[c]+(color?.getComponent(v,c)??0)+direct
+            a[i+5+c]=werk.lit?2*Math.max(0,Math.min(1,sum)):1
+          }
+          continue
         }
         const glow=mat.emissiveIntensity||0
         a[i+5]=mat.color.r*(glow+r*(color?.getX(v)??1))

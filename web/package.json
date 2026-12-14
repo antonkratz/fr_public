@@ -5,7 +5,8 @@
   "scripts": {
     "build": "node build.js",
     "start": "node build.js --serve",
-    "test": "node build.js && node test.js"
+    "test": "node build.js && node test.js",
+    "test:shadows": "node build.js && node test/shadows.js"
   },
   "dependencies": {
     "three": "0.180.0"

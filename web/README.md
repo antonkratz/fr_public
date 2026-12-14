@@ -30,6 +30,7 @@ These commands run from `web/`.
 | `npm run build -- ~/Downloads/Game.json --player` | Build a saved game and open the hosted index in player mode |
 | `npm start -- ~/Downloads/Demo.json` | Build and serve a saved composition |
 | `npm test` | Rebuild the default project and run the tests |
+| `npm run test:shadows` | Check stencil shadows in headless Chromium with SwiftShader |
 
 Each build replaces generated files in `dist/`. Copy `dist/editor.html` or `dist/player.html` to keep a self-contained version. Each contains the selected project, source modules, three.js, licenses and any rendered soundtrack. Both were tested over HTTP without additional runtime HTTP requests. Direct opening from disk was not tested. The smaller `index.html` needs the other files in `dist/` and an HTTP server. Set `PORT` to change the local server port.
 
@@ -52,6 +53,8 @@ In level 101, aim at the illuminated panels on the first five doors. Allow time 
 - The coordinates use positive Y up and positive Z forward. Rotations use turns. **CollCube** mode 0 defines a navigable room and mode 1 defines a solid obstacle. **AutoColl** derives a bounding box from its input. **Respawn** supplies the camera position and direction. **Pickup** adds an objective. **Monster** uses its first input as its model.
 
 ## Scope
+
+The WebGL player combines the level's baked vertex lighting with up to four point lights and their stencil shadows. It uses the Werk material colors and texture multiplication in byte RGB. The glow around lamps and the light that they cast on nearby surfaces are approximations. The Canvas fallback uses the same baked lighting and light ranges without stencil shadows or glow.
 
 The reader handles Werk document versions 11–13 with an optional Nova header. Tests cover all eight supplied branch documents. It reconstructs overlapping rows, bypasses, hidden operators, selected scratch pages and named loads. The class table and inspector labels come from `werkops.cpp`. Some parameters are displayed as raw words. New graphs use JSON. The editor does not write new graph layouts to the original binary format.
 
