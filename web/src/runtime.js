@@ -5,6 +5,12 @@ import {animate,srt,delay,eventVars,spline} from './animation.js'
 import {hash} from './bitmap.js'
 
 const V=Vector3,M=Matrix4
+
+// KKriegerGame positions zone events at the bottom center of the world box.
+export function zoneOrigin(box,target) {
+  return box.getCenter(target).setY(box.min.y)
+}
+
 const feet=[
   [[-.5,.125,0],[.5,.125,0],[0,.205,.75]],
   [[-1.125,0,0],[1.125,0,0],[-.625,0,0],[.625,0,0],[-1,0,-.125],[1,0,-.125]],

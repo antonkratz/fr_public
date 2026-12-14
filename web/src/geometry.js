@@ -27,13 +27,21 @@ export function bounds(items) {
 function cells(item) {
   if(item.cells) return item.cells
   const {box,grid=[1,1,1]}=item
-  const [nx,ny,nz]=grid.map(n=>Math.max(1,Math.min(16,n)))
+  const [nx,ny,depth]=grid.map(n=>Math.max(1,Math.min(16,n)))
+  // Mesh_CollisionCube mode 16 divides the cylinder into radial wedges.
+  // Their vertices also contribute to Mesh_Bend's automatic range.
+  const radial=item.mode&16, nz=radial?Math.max(3,depth):depth
+  const size=box.getSize(new V())
   const result=[]
   for(let z=0;z<nz;z++) for(let y=0;y<ny;y++) for(let x=0;x<nx;x++) {
     const points=[]
     for(let k=0;k<8;k++) {
       const t=new V((x+(k&1))/nx,(y+((k>>1)&1))/ny,(z+(k>>2))/nz)
-      points.push(box.max.clone().sub(box.min).multiply(t).add(box.min))
+      if(radial) {
+        const angle=tau*(z+1-(k&1))/nz, radius=(x+(k>>2))/(2*nx)
+        t.set(.5+radius*Math.sin(angle),t.y,.5+radius*Math.cos(angle))
+      }
+      points.push(t.multiply(size).add(box.min))
     }
     result.push(points)
   }
@@ -43,9 +51,11 @@ function cells(item) {
 function collisionBox(points) {
   const box=new T.Box3().setFromPoints(points)
   const center=box.getCenter(new V())
-  // Six inward-facing planes per cell, as in KKriegerCell::Init.
+  // At the cylinder axis the inner edge collapses to a single point.
+  const bottom=points[0].equals(points[1])?[0,5,4]:[0,1,4]
+  const top=points[2].equals(points[3])?[2,6,7]:[2,6,3]
   box.planes=[]
-  for(const [i,j,k] of [[0,1,4],[2,6,3],[0,2,1],[4,5,6],[0,4,2],[1,3,5]]) {
+  for(const [i,j,k] of [bottom,top,[0,2,1],[4,5,6],[0,4,2],[1,3,5]]) {
     const plane=new T.Plane().setFromCoplanarPoints(points[i],points[j],points[k])
     if(plane.distanceToPoint(center)<0) plane.negate()
     if(plane.normal.lengthSq()>.9) box.planes.push(plane)
@@ -250,6 +260,8 @@ export function compile(doc,root) {
         faces.fill(1,geo.groups[0].count/3)
         const pos=geo.attributes.position,vertices=new Uint8Array(pos.count)
         for(let j=0;j<pos.count;j++) vertices[j]=Math.abs(pos.getY(j))===.5?1:0
+        // Mesh_Cylinder sets the cap masks before moving the origin to the base.
+        if(u[2]&2) geo.translate(0,.5,0)
         Object.assign(out[0],{vertices,faces})
         return out
       }
@@ -363,7 +375,7 @@ export function compile(doc,root) {
   for (const item of items) {
     if (item.box && (item.mode&3)<2 && !item.box.isEmpty()) {
       const list=item.mode&4?(item.mode&1?shotOnly:extraRooms):item.mode&1?solids:rooms
-      const parts=item.cells||cells({box:item.box})
+      const parts=item.cells||cells(item.mode&16?item:{box:item.box})
       for(const cell of parts) list.push(collisionBox(cell.map(v=>v.clone().applyMatrix4(item.m))))
     }
     if (item.spawn!==undefined) spawns.push({zone:item.spawn,position:point(item),yaw:item.yaw})

@@ -7,6 +7,7 @@ import {readWerk,changeWerk} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
 import {stackProject,fromStore,template,projectDoc,extendClasses} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
+import {zoneOrigin} from './src/runtime.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
 import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
@@ -284,6 +285,15 @@ test('starting slot, continuous fire, ammo pools and empty slots',()=>{
   assert.equal(game.sounds.at(-1).id,15)
 })
 
+test('pickup models start at the bottom center of their trigger boxes',()=>{
+  const pickups=createGame(level,level.spawns[0]).zones.filter(z=>z.item.visual)
+  assert.ok(pickups.length)
+  for(const {box} of pickups) {
+    const center=box.getCenter(new Vector3())
+    assert.deepEqual(zoneOrigin(box,new Vector3()),center.setY(box.min.y))
+  }
+})
+
 test('collectibles use the original limits and respawn timers',()=>{
   const game=createGame(level,level.spawns[0])
   game.enemies=[]
@@ -337,6 +347,43 @@ test('web game round trip, collision, hits and pickup objective',()=>{
     tick(game,scene,new Set(),.01)
   }
   assert.equal(game.ended,'All beacons collected')
+})
+
+test('cylinder origin is independent of caps and preserves rim selections',()=>{
+  for(const mode of [0,1,2,3]) {
+    const d=projectDoc({version:1,nodes:[
+      {name:'Cylinder',code:0x82,values:[16,4,mode,1],inputs:[]}
+    ]},classes)
+    const {items}=compile(d,d.root)
+    const {min,max}=bounds(items),base=mode&2?0:-.5
+    assert.deepEqual([min.y,max.y],[base,base+1])
+    const {geo,vertices}=items[0]
+    for(const [i,mask] of vertices.entries()) {
+      const y=geo.attributes.position.getY(i)
+      assert.equal(mask,Number(y===min.y||y===max.y))
+    }
+  }
+})
+
+test('radial collision cells meet at the axis and retain both end planes',()=>{
+  const d=projectDoc({version:1,nodes:[
+    {name:'CollCube',code:0x9c,values:[-1,1,0,4,-1,1,17,1,8,6],inputs:[]}
+  ]},classes)
+  const {solids}=compile(d,d.root)
+  assert.equal(solids.length,8*6)
+  for(const cell of solids) {
+    assert.equal(cell.planes.length,5)
+    assert.ok(cell.containsPoint(new Vector3(0,cell.min.y,0)))
+    assert.equal(cell.max.y-cell.min.y,.5)
+  }
+})
+
+test('both doorway roots extend into the corridor after bending',()=>{
+  const roots=level.items.filter(i=>i.sector==='sc.ro03'&&i.material==='mat.root.01b')
+  assert.equal(roots.length,2)
+  const [right,left]=roots.map(i=>bounds([i])).sort((a,b)=>a.min.x-b.min.x)
+  assert.ok(left.min.x<0 && left.min.y<0)
+  assert.ok(right.max.x>-5 && right.max.z>13 && right.min.y<0)
 })
 
 test('mesh face selections, extrusion and the shared image graph',()=>{

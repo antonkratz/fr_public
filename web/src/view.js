@@ -3,7 +3,7 @@ import {OrbitControls} from './OrbitControls.js'
 import {mergeGeometries} from './BufferGeometryUtils.js'
 import {bitmapReader,materialMap} from './bitmap.js'
 import {createGame,direction,tick,fire} from './game.js'
-import {pose,updateScripts} from './runtime.js'
+import {pose,updateScripts,zoneOrigin} from './runtime.js'
 import {effects} from './effects.js'
 import {compositor,lampGlow} from './post.js'
 import {animate} from './animation.js'
@@ -223,7 +223,7 @@ export function viewport(canvas,onFrame) {
     collectibles=[]
     for(const [index,z] of game.zones.entries()) if(z.item.visual) {
       const obj=instance(z.item.visual)
-      obj.position.copy(z.box.getCenter(new V()))
+      zoneOrigin(z.box,obj.position)
       world.add(obj)
       collectibles.push({index,obj,groups:makeGroups(z.nodes,obj)})
     }
@@ -395,7 +395,7 @@ export function viewport(canvas,onFrame) {
       const z=game.zones[index]
       obj.visible=!z.cooldown&&!z.disabled
       if(obj.visible) {
-        obj.position.copy(z.box.getCenter(new V()))
+        zoneOrigin(z.box,obj.position)
         pose(z.nodes,level,game,paused?0:dt)
         sync(z.nodes,groups)
       }
