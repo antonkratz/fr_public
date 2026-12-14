@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "title": "Stone",
+  "nodes": [
+    {
+      "name": "Cube",
+      "code": 129,
+      "inputs": [],
+      "values": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "x": 1,
+      "y": 2,
+      "width": 4
+    },
+    {
+      "name": "Cell",
+      "code": 50,
+      "inputs": [],
+      "values": [
+        7,
+        7,
+        4279772210,
+        4286637272,
+        0,
+        24,
+        1,
+        2,
+        1,
+        1,
+        0.02
+      ],
+      "x": 5,
+      "y": 1,
+      "width": 4
+    },
+    {
+      "name": "Perlin",
+      "code": 34,
+      "inputs": [],
+      "values": [
+        7,
+        7,
+        2,
+        4,
+        0.55,
+        10,
+        0,
+        1,
+        1,
+        4284510336,
+        4294967295
+      ],
+      "x": 9,
+      "y": 1,
+      "width": 4
+    },
+    {
+      "name": "Merge",
+      "code": 36,
+      "inputs": [
+        "Cell",
+        "Perlin"
+      ],
+      "values": [
+        2
+      ],
+      "x": 5,
+      "y": 2,
+      "width": 8
+    },
+    {
+      "name": "Surface",
+      "code": 514,
+      "inputs": [
+        "Cube",
+        "Merge"
+      ],
+      "values": [
+        4294967295,
+        0,
+        1
+      ],
+      "x": 1,
+      "y": 3,
+      "width": 12
+    }
+  ],
+  "stacked": true
+}

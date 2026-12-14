@@ -1,0 +1,197 @@
+# Getting started with .werkkzeug3-web
+
+Build a [stone texture](#textures), [model a rotor](#modeling), [animate a four-second loop](#animation), and [make a game](#game). The [operator guide](#operators) explains which tools to use for each job.
+
+Each lesson starts with a finished example. Click **Open** and select the corresponding JSON file from `web/docs/examples/` in this checkout. To build it yourself, choose **New → Blank** unless the lesson specifies a template. Save before switching projects.
+
+## 1. Start the editor
+
+Install Node.js 24 and npm. From the repository root, run these commands.
+
+```sh
+cd web
+npm ci
+npm start -- --silent
+```
+
+Open the editor at <http://127.0.0.1:5173/>. The silent option skips the optional audio build. See the [web README](../README.md) for audio requirements and other build options.
+
+![The editor with the scene preview at the upper left, Parameters at the upper right, Pages at the lower left, and the operator grid across the bottom](images/editor.png)
+
+The editor initially opens the supplied project. Choose a page in **Pages** or use **Find operator…** to search by name, type, or ID. Click an operator in the grid to inspect its settings in **Parameters**. Double-click it to preview its output. **Output** restores the full project preview. Drag in the preview to orbit, right-drag to pan, and scroll to zoom.
+
+## 2. Edit the Demo template
+
+1. Choose **New → Demo**. The template contains a ring of repeated fins and other animated geometry.
+2. Find **Crown** on the operator page. Click it to see its parameters, then double-click it to preview the repeated fins on their own.
+3. Check the inputs to **Fin**. The **Fin block** mesh and **Grain** bitmap sit side by side directly above it. **Fin** is a **Surface** operator. It spans both blocks so that it can texture the mesh. **Crown** then repeats the textured mesh.
+
+```text
+             [ Fin block ][  Grain   ]
+             [         Fin           ]
+             [        Crown          ]
+```
+
+**The grid determines the connections.** An operator reads overlapping blocks in the row immediately above it, from left to right. An empty row breaks the connection. Named loads can bring in an output from another page.
+
+4. Drag the right edge of **Fin** left until it overlaps only **Fin block**. Double-click **Fin** to inspect the untextured result. Press **Ctrl+Z** to restore the width.
+5. Select **Crown**. Change **Count** from 48 to 12 and press Tab. The step between copies is still 1/48 of a turn, so the fins occupy a quarter of the ring. Set **Rotate Y** to 0.08333333 (1/12) to close the ring with twelve fins.
+
+### Reading the recipes
+
+Each box in a diagram is an operator. Place a box by clicking an empty cell and choosing **Add operator**, or right-click the cell. Drag a block to move it. Stretch its right edge to cover its inputs. Leave a column between independent stacks if needed. Red marks invalid placement. The grid can scroll horizontally and vertically with a middle-button drag.
+
+A label such as **Blades** is a name that you can give a block in **Parameters**. The text beneath the heading identifies its group and type, such as **SCENE / Multiply**. Choose the indicated group when two menus have operators with the same name. Leave unlisted fields at their defaults. Press Tab after typing a number.
+
+Click **Output** to see the combined result of the stacks. A block with another operator directly consuming it contributes through that operator. Independent outputs appear together. Double-click any intermediate block to isolate it. This is especially important for bitmaps, which need a surface to appear on an object.
+
+<a id="textures"></a>
+## 3. Create textures from patterns
+
+Open [Stone.json](examples/Stone.json) and double-click **Merge**. The dark seams come from **Cell**. The variation inside each stone comes from **Perlin**. Double-click each input to see what it contributes.
+
+![Merge preview showing mottled turquoise cells and its two bitmap inputs](images/Merge.png)
+
+### Make three different materials
+
+Start with one **BITMAP** source at a time. Double-click it to preview the pattern. Click the color swatches to set the endpoints. The hexadecimal values below are RGB colors.
+
+| Material | Operator and settings | What to watch |
+| --- | --- | --- |
+| Cloudy sky | **Perlin** · Frequency 1, Octaves 4, Fadeoff 0.55, Seed 10, Color 0 `#254878`, Color 1 `#ffffff` | Raise Frequency to 3 for smaller clouds. Each increment doubles the starting frequency. Octaves add finer layers. Fadeoff controls how strongly each successive layer contributes. |
+| Cracked stone | **Cell** · Max 24, Seed 1, Amplify 2, Gamma 1, Flags 1, Color 0 `#182432`, Color 1 `#80e4d8` | Flags 1 emphasizes the boundaries between neighboring cells. Try 0 to shade by distance to the nearest center. Raise Max to 64 to pack in smaller cells. |
+| Glowing stripe | **Gradient** · Color 0 `#151020`, Color 1 `#ff9738`, Position 0, Angle 0, Length 0.5, Mode 1 | Mode 1 makes the center bright and both ends dark. Try Mode 0 for a one-way transition. Angle 0.25 turns the stripe by 90 degrees. |
+
+Changing **Seed** rearranges the pattern while preserving the other controls. Reuse a seed to reproduce a particular pattern.
+
+### Combine the stone and noise
+
+1. Put the **Cell** recipe beside **Perlin**. Set Perlin Frequency to 2, Octaves to 4, Fadeoff to 0.55, Seed to 10 and its colors to `#607080` and `#ffffff`.
+2. Stretch **BITMAP / Merge** across both in the next row. Set **Mode** to 2. This multiplies corresponding colors. White areas of the noise preserve the stone color and darker areas dim it. Compare Mode 0 for addition or Mode 1 for left minus right.
+3. Put **MESH / Cube** to the left of **Merge**, on the **same row as Merge**. Span both with **MATERIAL / Surface** directly below. Keep **Tint** white. Double-click **Surface**.
+
+```text
+          [ Cell  ][ Perlin ]
+[ Cube   ][      Merge      ]
+[          Surface          ]
+```
+
+![Stone texture applied to a cube, with Surface spanning Cube and Merge](images/Surface.png)
+
+Change **Tile scale** from 1 to 3 to repeat the pattern three times along each texture axis. A higher value makes each stone look smaller. **Tint** multiplies the finished colors. **Glow** brightens the material. To soften just the grain, move Perlin up one row and insert **BITMAP / Blur** in its old position. To soften the seams too, put Blur below Merge and realign Cube with Blur.
+
+<a id="modeling"></a>
+## 4. Model an object from a sketch
+
+Open [Rotor.json](examples/Rotor.json). Imagine the silhouette as a central cylinder and eight identical blades. Model one blade, offset it from the axis, then repeat it. This approach also works for spokes, petals and gear teeth.
+
+Coordinates use X for width, Y for height and Z for depth. Positive Y points up. Rotation fields use **turns**. Divide degrees by 360, so 90° is 0.25 and 45° is 0.125. Scale changes size, rotation changes orientation and translation changes position.
+
+```text
+[ Blade  ]             Blade = Cube
+[ Copper ] [ Hub   ]   Copper and Steel = Surface, Hub = Cylinder
+[ Blades ] [ Steel ]   Blades = SCENE / Multiply
+[      Rotor       ]   SCENE / Add
+[       Tilt       ]   SCENE / Transform
+[     Animate      ]   SCENE / Animate
+```
+
+1. **Shape the blade.** Add **Cube**. Set Scale X/Y/Z to `1.6, 0.3, 0.55`, Rotate X to `0.08` and Translate X to `1.35`. The blade center now sits 1.35 units from the origin. Add **Surface** below it with Tint `#ff8034` and Glow 0.25.
+2. **Repeat it.** Below the surface add **SCENE / Multiply**. Clear the default Translate X of 2 to **0**. Set Rotate Y to 0.125 and Count to 8. Preview the result. Each copy takes another step around the origin. If you see a single block, check the offset on the original cube. If the ring walks sideways, check the translation on Multiply.
+3. **Make the hub.** Beside the first surface add **Cylinder**. Directly beneath it add a second **Surface**, tinted `#62bfff` with Glow 0.3. Align the bottom of this stack with **Blades**.
+4. **Group the pieces.** Stretch **SCENE / Add** under Blades and Steel. Below Add place **SCENE / Transform** with Rotate X 0.25. This turns the entire assembly upright. Preview **Tilt** and drag to orbit.
+
+### Change the silhouette
+
+Choose the operation according to what needs to change. Use **Wireframe** to see where the mesh has vertices available for deformation.
+
+- **Straight segment to curved pipe.** Start a separate **Cylinder** with Facets 24, Slices 24 and Mode 2. Mode 2 puts its base at Y = 0. Add **MESH / Transform** with Scale `0.25, 4, 0.25`. Add **Bend 2** with Center X `-2.55`, Length 4 and Angle 0.25. The offset sets the bend radius. Compare Slices 2 and 24. The bend moves existing vertices, so long faces need subdivisions along the bend.
+- **Box to tapered tower.** Put **MESH / Extrude** under a fresh **Cube**. Set Select 8, Mode 4, Count 1, Distance/Dir Y 1 and Scale X/Z 0.5. Keep Scale Y at 1. This extends the top face and halves its width and depth. Try Count 4 and Rotation Y 0.125 for a twisted taper. The original cube face masks are 1 and 2 for −X and +X, 4 and 8 for −Y and +Y, 16 and 32 for −Z and +Z.
+- **Smooth surface to uneven terrain.** Put a **Grid** with 32 divisions on both axes beside **BITMAP / Perlin**. Span both with **MESH / Displace**. Set its three amplitude components to `0, 0.4, 0`. Bright and dark texels move vertices in opposite directions along the surface normal. Orbit to see the profile. Add a Surface beneath Displace to color the result.
+
+For a more complex model, build each distinct part separately. A chair can use one scaled cube for a seat, a second for the back, and a leg copied twice along X and then twice along Z. Combine the branches with Add and place the final Transform below it. Add groups the parts and preserves their intersecting faces. For a doorway, build two posts and a lintel around the opening. The web palette has no general Boolean cutter or freehand vertex editor.
+
+<a id="animation"></a>
+## 5. Animate a four-second demo
+
+Continue with **Tilt** from the rotor lesson. Add **SCENE / Animate** below it. Set Turns/s X and Y to 0, Turns/s Z to 0.25, Bounce to 0.5 and Cycles/s to 0.5. Choose **Output**. The time bar appears beneath the preview when the output includes motion.
+
+![Rotor with Animate selected, its five motion controls, and the paused time bar at 0.25 seconds](images/Animate.png)
+
+**Turns/s** is a speed. At 0.25 turns per second, one turn takes four seconds. **Bounce** is the maximum vertical distance from the starting height. **Cycles/s** is the number of complete up-and-down cycles per second. At 0.5 the rotor bobs twice per turn.
+
+Pause with the button to the left of the slider. Drag the slider and watch the seconds readout. Track one blade by temporarily changing Blades Count to 1, since eight identical blades hide some rotations.
+
+| Time | Blade rotation | Vertical offset |
+| --- | --- | --- |
+| 0 s | 0° | 0 |
+| 0.5 s | 45° | +0.5 |
+| 1 s | 90° | 0 |
+| 1.5 s | 135° | −0.5 |
+| 2 s | 180° | 0 |
+| 4 s | 360° | 0 |
+
+Restore Count 8. For a ten-second loop, try 0.1 turns/s and 0.3 cycles/s. Multiply each speed by the loop length. Whole numbers mean every motion returns to its starting phase together.
+
+To animate two elements independently, give each stack its own Animate. Try a **Torus → Surface → Animate** beside the rotor with Turns/s Y 0.5 and Bounce 0. Choose **Output** to see both. Put one Animate beneath a shared Add when the parts should move together.
+
+The slider displays a 60-second window and wraps its readout. It samples motion at a time. New JSON projects use continuous rotation and bounce. The editor can play imported camera curves and timed events, but it has no keyframe track editor for authoring new camera cuts or timed cues.
+
+<a id="game"></a>
+## 6. Build a collection game
+
+Open [Beacon.json](examples/Beacon.json). Click **Play** and collect the three floating beacons. Use **WASD** to move, the arrow keys or captured mouse to look, **Space** to jump and **Left Shift** to run. **R** restarts. **Stop** or **Escape** returns to editing.
+
+![Beacon example with the spawn, room, visible floor, pillars, perimeter, collectibles and overhead light arranged as independent stacks](images/Collectibles.png)
+
+### Build the smallest playable room
+
+Start with **New → Blank**. Leave a column between the stacks below. Use **Output** before each play test so that the spawn, room and objective are all present.
+
+1. **Set the playable bounds.** Add **MESH / CollCube**. The first six fields are paired minimum and maximum coordinates for X, Y and Z. Enter `-10, 10, 0, 12, -10, 10`. Set Mode 0 for a room. The floor of this volume is at Y = 0.
+2. **Draw the floor.** In a separate stack add **Cube** with Scale `20, 0.2, 20` and Translate Y `-0.1`. Its upper face meets the room floor exactly. Add **Surface** below, tinted `#586781`. The collision volume defines where the player can walk. The cube gives that volume a visible floor.
+3. **Place the player.** Add **SCENE / Respawn** at `0, 1.7, -8`, Zone 1, Direction 0. The camera faces positive Z. Add **SCENE / Light** separately at `0, 4, 0` with Range 14. Press Play and check movement before adding obstacles.
+4. **Add an objective.** Add **GAME / Pickup** at `-4, 1, 4`. Test with just one beacon. Approaching it should end the game with “All beacons collected”.
+5. **Spread three beacons around the room.** Put **SCENE / Multiply** beneath Pickup. Set Translate X to 0, Rotate Y to 0.33333333 and Count to 3. Each copy rotates 120° about the room center. The win condition counts the resulting pickups automatically.
+6. **Add obstacles.** Make a Cube of size `1.4, 6, 1.4` at `-7, 3, 0`. Place **MESH / AutoColl** below with Mode 1, then Surface, then **SCENE / Multiply** with Translate X 3.5 and Count 5. Walk into a pillar and through a gap. The example file uses the equivalent built-in solid flag on its pillar cube (Crease mode 33).
+
+For an illuminated boundary like the example, make a thin cube of size `20, 0.1, 0.15` at `0, 0.1, 9.9`. Give it a cyan Surface with Glow 2. Use Multiply with Translate X 0, Rotate Y 0.25 and Count 4.
+
+### Add a moving opponent
+
+Save your room. Open **New → Game** to inspect the template. Find **Hunter** and follow its first input with **G**. **Drone** supplies a Sphere, **Red** colors it and **Hunter** is the Monster operator. Compare the model preview with the full game. To reproduce that branch in your room, stack **Sphere → Surface → SCENE / Monster**. Use a red tint and set **Pos X**, **Pos Y** and **Pos Z** to `3, 1, 5`. Start with **Speed** 2 and **Notice-Radius** 18. Play from the spawn and approach the opponent. Adjust one parameter at a time to see how early it reacts and how fast it closes the distance.
+
+<a id="operators"></a>
+## 7. Choose an operator
+
+The group tells you what kind of data you are editing. For example, **BITMAP / Blur** softens a texture before it reaches a model. **IPP / Blur** processes a rendered image. Some imported projects contain additional operators and parameters with limited browser support.
+
+| Group | Operators | Use |
+| --- | --- | --- |
+| Bitmap sources | Flat, Gradient, Cell, Perlin | Generate a solid color, ramp, cellular pattern or layered noise. |
+| Bitmap filters | Color, HSCB, Range, Blur, Sharpen | Recolor, adjust hue and contrast, remap tones or change edge detail. |
+| Bitmap shapes and warps | Dots, Text, GlowRect, Rotate, Twirl, Distort | Draw over a bitmap or change where its pixels are sampled. Distort takes a second bitmap to control the warp. |
+| Bitmap lighting | Normals, Light, Bump | Derive directions from height or shade a texture to suggest relief. Use mesh Displace for a changing silhouette. |
+| Mesh sources | Cube, Cylinder, Sphere, Torus, Grid | Start with a box, tube, ball, ring or sheet. |
+| Mesh selection | Select All, Select Cube, SelectSphere, Select Random | Mark regions for later operations. Match the modifier selector to the mask you set. |
+| Mesh editing | Extrude, Bevel, Subdivide, Delete Faces, Invert | Extend faces, shape edges, increase triangle density, open holes or flip winding. |
+| Mesh deformation | Transform, Bend 2, Perlin, Displace | Reposition geometry, curve it, perturb vertices with noise or deform it from a bitmap. |
+| Mapping and material | UVProject, TransEx, Surface | Generate texture coordinates, transform a vertex attribute such as UVs or apply color and a bitmap. |
+| Scene assembly | Add, Transform, Multiply, Light, Animate | Collect branches, place them, repeat them, illuminate them or move them over time. |
+| Game and collision | Respawn, CollCube, AutoColl, Pickup, Monster | Set the starting view, define walkable space and obstacles, and add objectives and opponents. |
+| Image effects (IPP) | Blur, Crashzoom, Sharpen, Color, Merge, Mask | Process a rendered frame. In imported projects, follow the inputs to find the source viewport. |
+| Library | Werk store | Read a named output from an embedded Werk document. |
+
+## 8. Save, reopen and diagnose problems
+
+**Save** downloads a document. Projects made with **New** save as JSON. Imported Werk files save as `.k`. Use **Open** to reload the download. To reuse a named output from a `.k` file, select it and choose **Use in new project**. The JSON embeds the library. Select **Werk store** to change the source.
+
+| Symptom | Check |
+| --- | --- |
+| A block seems to have no effect | Double-click it, inspect its input buttons, then press **G** to follow the first input. Check for a row gap or accidental overlap. |
+| The texture disappears | Check the order **mesh, bitmap** above Surface. Check that the right edge reaches the bitmap. |
+| The time bar disappears | Press **Shift+S** to return to the full output. A static intermediate mesh has no motion. |
+| A wall is visible but passable | Check its collision mode and ensure that the collision branch reaches the full output. |
+| A complex imported scene looks incomplete | Open **Compatibility** to inspect skipped operators. Supported operators can also approximate individual settings. |
+
+With the page focused, press **S** to preview, **B** to toggle bypass and **Ctrl+Z** to undo. Shift-drag to duplicate a stack after selecting its blocks with a rectangle or Ctrl-click. Save a copy before experimenting with an imported project.

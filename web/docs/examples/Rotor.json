@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "title": "Rotor",
+  "nodes": [
+    {
+      "name": "Blade",
+      "code": 129,
+      "inputs": [],
+      "values": [
+        1,
+        1,
+        1,
+        1,
+        1.6,
+        0.3,
+        0.55,
+        0.08,
+        0,
+        0,
+        1.35,
+        0,
+        0
+      ],
+      "x": 1,
+      "y": 1,
+      "width": 4
+    },
+    {
+      "name": "Copper",
+      "code": 514,
+      "inputs": [
+        "Blade"
+      ],
+      "values": [
+        4294934580,
+        0.25,
+        1
+      ],
+      "x": 1,
+      "y": 2,
+      "width": 4
+    },
+    {
+      "name": "Blades",
+      "code": 194,
+      "inputs": [
+        "Copper"
+      ],
+      "values": [
+        1,
+        1,
+        1,
+        0,
+        0.125,
+        0,
+        0,
+        0,
+        0,
+        8
+      ],
+      "x": 1,
+      "y": 3,
+      "width": 4
+    },
+    {
+      "name": "Hub",
+      "code": 130,
+      "inputs": [],
+      "values": [
+        24,
+        1,
+        0,
+        1,
+        0
+      ],
+      "x": 5,
+      "y": 2,
+      "width": 4
+    },
+    {
+      "name": "Steel",
+      "code": 514,
+      "inputs": [
+        "Hub"
+      ],
+      "values": [
+        4284661759,
+        0.3,
+        1
+      ],
+      "x": 5,
+      "y": 3,
+      "width": 4
+    },
+    {
+      "name": "Rotor",
+      "code": 193,
+      "inputs": [
+        "Blades",
+        "Steel"
+      ],
+      "values": [],
+      "x": 1,
+      "y": 4,
+      "width": 8
+    },
+    {
+      "name": "Tilt",
+      "code": 195,
+      "inputs": [
+        "Rotor"
+      ],
+      "values": [
+        1,
+        1,
+        1,
+        0.25,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "x": 1,
+      "y": 5,
+      "width": 8
+    },
+    {
+      "name": "Animate",
+      "code": 513,
+      "inputs": [
+        "Tilt"
+      ],
+      "values": [
+        0,
+        0,
+        0.25,
+        0.5,
+        0.5
+      ],
+      "x": 1,
+      "y": 6,
+      "width": 8
+    }
+  ],
+  "stacked": true
+}

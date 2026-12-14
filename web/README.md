@@ -2,6 +2,8 @@
 
 This is a partial reimplementation for openSUSE. It reads the original operator graph in `werkkzeug3_kkrieger/data/kkrieger3383.k` and evaluates it in JavaScript with three.js. The default output is store `101`, which the supplied branch loads through `5r2-scene-000`. The repository's [history](../README.md) explains how this branch differs from the release.
 
+Follow the [editor tutorial](docs/tutorial.md) to create textures, model and animate a rotor, and build a collection game.
+
 ## Run and build
 
 From the repository root, use Node.js 24 and npm. The build uses local copies of three.js. The optional soundtrack also requires g++ with C++17 and FFmpeg with libopus.
