@@ -16,17 +16,14 @@
   <div class="grow"></div>
   <select id="new" aria-label="New project"><option value="">＋ New</option><option>Blank</option><option>Game</option><option>Demo</option></select>
   <button id="open">Open</button><input id="file" type="file" accept=".json,.k" hidden>
-  <button id="save">Save</button><button id="undo" title="Undo (Ctrl Z)" disabled>↶</button>
+  <button id="save">Save</button><button id="undo" title="Undo (Ctrl Z)" disabled>Undo</button>
 </header>
 <main>
   <aside id="library">
-    <h2>Operators <span id="total"></span></h2>
-    <div class="stack">
-      <select id="page" aria-label="Page"></select>
-      <input id="search" type="search" placeholder="Search all pages…" aria-label="Search operators">
-      <select id="add" aria-label="Add operator" hidden></select>
-    </div>
-    <div id="list"></div>
+    <h2>Pages <span title="Total operators" id="total"></span></h2>
+    <input id="search" type="search" placeholder="Find operator…" aria-label="Search operators">
+    <select id="page" size="12" aria-label="Page"></select>
+    <div id="list" hidden></div>
   </aside>
   <section>
     <nav>
@@ -48,13 +45,23 @@
       <div id="loading">Reading project…</div>
     </div>
     <nav id="timebar" hidden><button id="pause">Ⅱ</button><input id="time" type="range" min="0" max="60" step=".01" value="0" aria-label="Animation time"><output id="seconds"></output></nav>
-    <div id="connections">
-      <h2>Connections <span id="source"></span></h2>
-      <div id="flow"></div>
-    </div>
   </section>
+  <div id="connections">
+    <nav id="tools">
+      <b id="source"></b>
+      <select id="add" aria-label="Add operator"></select>
+      <button id="duplicate" title="Shift-drag to copy">Duplicate</button>
+      <button id="bypass" title="Toggle bypass (B)">Bypass</button>
+      <button id="delete">Delete</button>
+      <span class="grow"></span>
+      <span id="position"></span>
+      <button id="zoom" title="Toggle compact cells">Compact</button>
+    </nav>
+    <div id="sheet" tabindex="0" aria-label="Operator page"><div id="flow"></div></div>
+    <div id="palette" hidden></div>
+  </div>
   <aside id="inspector">
-    <h2>Inspector <span id="index"></span></h2>
+    <h2>Parameters <span id="index"></span></h2>
     <div id="params"></div>
   </aside>
 </main>

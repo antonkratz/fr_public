@@ -1,4 +1,4 @@
-import {readWerk} from './werk.js'
+import {readWerk,connect} from './werk.js'
 
 export function extendClasses(classes) {
   classes[512] = {name:'Pickup',group:'GAME',types:'fff',labels:['Position X','Position Y','Position Z']}
@@ -59,14 +59,17 @@ export function projectDoc(project,classes,library) {
     library=readWerk(Uint8Array.from(atob(project.library),c=>c.charCodeAt(0)).buffer)
   const names = new Map()
   const ops = project.nodes.map(({name,code,values,inputs},id)=>{
-    if (!defaults.has(code) || !Array.isArray(inputs) || inputs.length>128 ||
+    if ((!defaults.has(code)&&!(code===3&&project.nodes[id].local)) || !Array.isArray(inputs) || inputs.length>128 ||
         !Array.isArray(values) || !values.every(Number.isFinite) || typeof name!=='string' || !name || names.has(name))
       throw Error('Invalid or duplicate operator at index '+id)
     const types = classes[code].types
-    const u = new Uint32Array(Math.max(defaults.get(code).length,types.length))
+    const u = new Uint32Array(Math.max(defaults.get(code)?.length||0,types.length))
     const f = new Float32Array(u.buffer)
     for (let i=0;i<u.length;i++) (isFloat(types[i])?f:u)[i] = values[i]??defaults.get(code)[i]??0
-    const op = {id,code,u,f,name,page,inputs:[],links:[],text:[String(project.nodes[id].text??'Text'),'']}
+    const {x,y,width,local,bypass}=project.nodes[id]
+    if(project.stacked&&(!width||![x,y,width].every(v=>Number.isInteger(v)&&v>=0&&v<100000)))
+      throw Error('Invalid operator placement')
+    const op = {x,y,width,local,bypass,id,code,u,f,name,page,inputs:[],links:[],text:[String(project.nodes[id].text??'Text'),'']}
     if(code===515) {
       op.store=library?.names.get(project.nodes[id].store)
       if(!op.store) throw Error('Unknown library store in '+name)
@@ -74,12 +77,19 @@ export function projectDoc(project,classes,library) {
     names.set(name,op)
     return op
   })
+  if(project.stacked) {
+    connect(ops)
+    for(const op of ops) {
+      project.nodes[op.id].inputs=op.local?[op.local]:op.inputs.map(i=>i.name)
+      op.inputs=[]
+    }
+  }
   const tails = new Set(ops)
   for(const op of ops) {
     for(const name of project.nodes[op.id].inputs) {
       const input = names.get(name)
       if (!input || input===op) throw Error('Invalid input for '+op.name)
-      tails.delete(input)
+      if(!op.bypass) tails.delete(input)
       op.inputs.push(input)
     }
   }
@@ -94,7 +104,7 @@ export function projectDoc(project,classes,library) {
   }
   ops.forEach(check)
   page.ops = ops
-  const root = {code:0xc1,inputs:[...tails].filter(o=>classes[o.code].group!=='BITMAP')}
+  const root = {code:0xc1,inputs:[...tails].filter(o=>!o.bypass&&classes[o.code].group!=='BITMAP')}
   return {custom:project,ops,pages:[page],names,root,library,music:library?.music}
 }
 
@@ -134,4 +144,34 @@ export function template(mode) {
     add('Light',0xc4)
   }
   return {version:1,title:mode,nodes}
+}
+
+// Arrange older explicit graphs once. A second use of an existing branch
+// becomes a named reference, preserving shared inputs without copying them.
+export function stackProject(project,classes,library) {
+  if(project.stacked) return project
+  const {ops,names}=projectDoc(project,classes,library)
+  const consumed=new Set(ops.flatMap(o=>o.inputs))
+  const placed=new Set(),nodes=project.nodes
+  function place(op,x,y) {
+    if(placed.has(op)) {
+      let name='Load '+op.name
+      while(names.has(name)) name+='*'
+      names.set(name,true)
+      nodes.push({code:3,local:op.name,name,x,y,width:4,values:[],inputs:[op.name]})
+      return 4
+    }
+    placed.add(op)
+    let width=0
+    for(const input of op.inputs) width+=place(input,x+width,y-1)
+    width ||= 4
+    Object.assign(nodes[op.id],{x,y,width})
+    return width
+  }
+  let x=1
+  for(const op of ops) if(!consumed.has(op)) x+=place(op,x,0)+1
+  const dy=1-Math.min(0,...nodes.map(n=>n.y))
+  for(const n of nodes) n.y+=dy
+  project.stacked=true
+  return project
 }

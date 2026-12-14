@@ -46,17 +46,21 @@ In level 101, aim at the illuminated panels on the first five doors. Allow time 
 
 ## Edit
 
-- Select a page or search all operators by name, type or ID. Double-click an operator or use **Preview** to isolate its result. Follow the connections below the viewport. **Output** restores the project view. Drag to orbit, right drag to pan and scroll to zoom.
-- For imported `.k` files, edit numeric and color parameters in the inspector. **Save** downloads the document with the edited words in place. Unknown records and the Nova data remain in the file. Ctrl+Z undoes an edit.
-- **Use in new project** embeds the entire current `.k` file, including edits, in a JSON library. Select other named outputs with **Werk store**. For example, select `g.robospider`, use it in a new project, and add **Animate**. Saving the JSON includes the entire library.
-- **New** offers a blank project, a game and an animated demo. Add operators using the dropdown on the left. A modifier takes the selected operator as its first input. Change connections with the inspector's input selectors. Select the empty entry to disconnect. Outputs without consumers appear together in the scene. A **Surface** takes a mesh followed by an optional bitmap. An **Animate** rotates and moves a mesh over time. Use the time slider to inspect the result.
+The lower pane is an operator page. Each block takes inputs from overlapping blocks in the row immediately above it, from left to right. A gap of one row breaks the connection. Named loads can refer to another page.
+
+- Select a page at the lower left, or search for an operator by name, type or ID. Select a block to edit its parameters. Double-click or press **S** to preview it. **Shift+S** or **Output** restores the project output. **G** follows the first input or link.
+- Click an empty cell and use **Add operator**, press **A**, or right-click empty space. Keys **2–5** open the bitmap, mesh, scene and image effect menus. Without a cell selection, a new modifier goes below the selected block and a source goes beside it when space permits.
+- Drag blocks to move them. Drag the right edge or use the right mouse button to resize. Red indicates an invalid placement. Drag a rectangle or Ctrl-click to select several blocks. Shift-drag to duplicate. **B** toggles bypass, **Delete** removes the selection, and **Ctrl+Z** undoes an edit.
+- Middle-drag to pan a page. **Compact** switches between the original cell sizes. In the preview, drag to orbit, right-drag to pan and scroll to zoom.
+- **Save** downloads the edited document. For imported files, **Use in new project** embeds the current .k document as a library in a JSON composition. Select named outputs with **Werk store**.
+- **New** offers a blank project, a game and a demo. To texture a mesh, place a mesh and a bitmap side by side and stretch a **Surface** across both in the next row. Outputs without consumers appear together. Use the time slider to inspect animation.
 - The coordinates use positive Y up and positive Z forward. Rotations use turns. **CollCube** mode 0 defines a navigable room and mode 1 defines a solid obstacle. **AutoColl** derives a bounding box from its input. **Respawn** supplies the camera position and direction. **Pickup** adds an objective. **Monster** uses its first input as its model.
 
 ## Scope
 
 The WebGL player combines the level's baked vertex lighting with up to four point lights and their stencil shadows. It uses the Werk material colors and texture multiplication in byte RGB. The glow around lamps and the light that they cast on nearby surfaces are approximations. The Canvas fallback uses the same baked lighting and light ranges without stencil shadows or glow.
 
-The reader handles Werk document versions 11–13 with an optional Nova header. Tests cover all eight supplied branch documents. It reconstructs overlapping rows, bypasses, hidden operators, selected scratch pages and named loads. The class table and inspector labels come from `werkops.cpp`. Some parameters are displayed as raw words. New graphs use JSON. The editor does not write new graph layouts to the original binary format.
+The reader handles Werk document versions 11–13 with an optional Nova header. Tests cover all eight supplied branch documents. It reconstructs overlapping rows, bypasses, hidden operators, selected scratch pages and named loads. The class table and inspector labels come from `werkops.cpp`. Some parameters are displayed as raw words. New graphs use JSON. The editor saves operator placement, additions, deletions, bypass and parameter edits in the original binary format. It preserves the existing pages, animation programs and Nova data.
 
 The browser interprets animation expressions, splines, timed events, conditional branches, delays and collision triggers. Each game instance has its own switches, moving collision boxes, collectibles and enemies. The simulation runs in 10 ms steps. Monster parameters control notice and charge distances, line of sight, movement, attack timers, hit boxes, damage, spawn conditions and switches that activate subsequent waves.
 

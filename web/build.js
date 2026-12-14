@@ -25,14 +25,15 @@ copy('node_modules/three/examples/jsm/utils/BufferGeometryUtils.js')
 const cpp = readFileSync(source+'werkops.cpp','latin1').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,'')
 const classes = {}
 const table = /"([^"\n]+)"\s*,\s*(0x[\da-f]+)\s*,\s*KC_(\w+)\s*,[^{}\n]+\n\s*((?:"[a-z-]*"\s*)+),\s*(Edit_\w+)/gi
-for(const [,name,code,group,types,edit] of cpp.matchAll(table)) {
+for(const match of cpp.matchAll(table)) {
+  const [,name,code,group,types,edit]=match
   const labels = []
   const body = cpp.split('void '+edit+'(')[1]?.split('\n}')[0]||''
   for (const [,type,label,start,n] of body.matchAll(/->Edit(Float|Int|Cycle|Flags|RGBA|Mask)\s*\(\s*"([^"]*)"\s*,\s*(\d+)\s*,\s*(\d*)/g)) {
     const count = ['Float','Int'].includes(type)?Math.min(4,+n||1):1
     for(let i=0;i<count;i++) labels[+start+i] ??= label.replace('!','')+(count>1?' '+'XYZW'[i]:'')
   }
-  classes[+code] = {name,group,types:types.replace(/["\s]/g,'').toLowerCase(),labels}
+  classes[+code] = {name,group,conv:Number(match[0].match(/KC_\w+,\s*\d+,\s*\d+,\s*(0x[\da-f]+)/i)?.[1]),types:types.replace(/["\s]/g,'').toLowerCase(),labels}
 }
 if(!classes[0x81] || !classes[0xc4]) throw Error('Failed to read operator definitions')
 writeFileSync(out+'/classes.json',JSON.stringify(classes))

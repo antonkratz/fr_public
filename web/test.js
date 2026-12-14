@@ -2,9 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync,readdirSync} from 'node:fs'
 import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Color,DataTexture,PointLight} from 'three'
-import {readWerk} from './src/werk.js'
+import {fits} from './src/page.js'
+import {readWerk,changeWerk} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
-import {fromStore,template,projectDoc,extendClasses} from './src/projects.js'
+import {stackProject,fromStore,template,projectDoc,extendClasses} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
@@ -29,6 +30,44 @@ test('read every supplied branch document and reject partial data',()=>{
   assert.equal(doc.pages.length,221)
   assert.equal(doc.ops.length,31350)
   assert.equal(doc.names.get('101').inputs[0].code,0xc1)
+})
+
+test('stack width, order, row gaps and bypass determine web inputs after reopening',()=>{
+  const p=stackProject(template('Demo'),classes)
+  const inputs=name=>projectDoc(p,classes).names.get(name).inputs.map(o=>o.name)
+  const [grain,block,fin]=p.nodes
+  assert.deepEqual(inputs('Fin'),['Fin block','Grain'])
+  fin.width=4
+  assert.deepEqual(inputs('Fin'),['Fin block'])
+  fin.width=8
+  ;[grain.x,block.x]=[block.x,grain.x]
+  assert.deepEqual(inputs('Fin'),['Grain','Fin block'])
+  grain.y--
+  assert.deepEqual(inputs('Fin'),['Fin block'])
+  fin.bypass=true
+  assert.deepEqual(inputs('Crown'),['Fin block'])
+  const reopened=projectDoc(JSON.parse(JSON.stringify(p)),classes)
+  assert.equal(reopened.names.get('Crown').inputs[0].name,'Fin block')
+  assert.equal(fits(p.nodes,[{op:grain,x:block.x,y:block.y,width:1}],192,96),false)
+  assert.equal(fits(p.nodes,[{op:grain,x:block.x-1,y:block.y,width:1}],192,96),true)
+})
+
+test('binary stacking preserves opaque records, event indices and surrounding bytes',()=>{
+  const original=doc.names.get('101'),page=original.page
+  const moved=changeWerk(doc,[{op:original,x:0,y:95,width:2}])
+  const o=moved.names.get('101')
+  assert.deepEqual([o.x,o.y,o.width],[0,95,2])
+  const restore=changeWerk(moved,[{op:o,x:original.x,y:original.y,width:original.width}])
+  assert.deepEqual(restore.buffer,doc.buffer)
+  const cube={code:129,u:new Uint32Array(13),conv:classes[129].conv,page,x:0,y:94,width:2}
+  const copy={copy:original,page,x:0,y:95,width:2}
+  const next=changeWerk(doc,[],new Set(),[cube,copy])
+  assert.equal(next.ops.at(-1).inputs[0],next.ops.at(-2))
+  assert.equal(next.ops.at(-1).name,'')
+  assert.deepEqual(changeWerk(next,[],new Set(next.ops.slice(-2))).buffer,doc.buffer)
+  const fewer=changeWerk(doc,[],new Set([doc.ops[0]]))
+  for(const [i,event] of doc.timeline.entries()) if(event.index>0&&event.index<doc.ops.length)
+    assert.equal(fewer.timeline[i].index,event.index-1)
 })
 
 test('binary parameter edit preserves the rest of the document',()=>{

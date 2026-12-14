@@ -8,7 +8,7 @@ export function standalone(dir,manifest) {
   const data = (file,type)=>'data:'+type+';base64,'+read(file).toString('base64')
   const imports={}
   for (const file of ['three.core.min.js','three.module.min.js','OrbitControls.js',
-    'BufferGeometryUtils.js','editor.js','game.js','werk.js','projects.js','geometry.js','bitmap.js','view.js',
+    'BufferGeometryUtils.js','editor.js','page.js','game.js','werk.js','projects.js','geometry.js','bitmap.js','view.js',
     'animation.js','runtime.js','mesh.js','effects.js','post.js','software.js','intro.js','lighting.js','shadows.js']) {
     const src=read(file).toString().replace(/(\bfrom\s*['"])\.\/([-\w.]+\.js['"])/g,'$1werk/$2')
     imports[file==='three.module.min.js'?'three':'werk/'+file]='data:text/javascript;base64,'+Buffer.from(src).toString('base64')

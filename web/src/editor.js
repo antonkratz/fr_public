@@ -1,7 +1,8 @@
-import {readWerk} from './werk.js'
+import {operatorPage} from './page.js'
+import {readWerk,changeWerk} from './werk.js'
 import {compile} from './geometry.js'
 import {viewport} from './view.js'
-import {projectDoc,template,defaults,extendClasses,isFloat,sources,fromStore} from './projects.js'
+import {projectDoc,template,defaults,extendClasses,isFloat,stackProject,fromStore} from './projects.js'
 
 const $ = id=>document.getElementById(id)
 function element(tag,text,parent,click) {
@@ -13,7 +14,6 @@ function element(tag,text,parent,click) {
 }
 const row = parent=>{const r=element('div',undefined,parent);r.className='row';return r}
 const option = (select,label,value)=>select.add(new Option(label,value))
-const colors={MESH:'#65c4e6',SCENE:'#a998ff',MATERIAL:'#ffb278',BITMAP:'#79d8a5',GAME:'#ff856b'}
 let classes,view,doc,output,selected,root,result,fileName,paused=false,changed=false
 const history=[]
 let music,context,soundData
@@ -90,6 +90,7 @@ function render(op=output) {
     view.show(doc,next,preview?op:null)
     result=next
     root=op
+    grid.show(op)
     $('message').hidden=true
     $('loading').hidden=true
     $('wire').classList.remove('active')
@@ -107,71 +108,50 @@ function render(op=output) {
     }
   } catch(e) { error(e) }
 }
+const grid=operatorPage({info,label,select,preview:render,change,add,jump(op){
+  const target=inputs(op)[0]
+  if(target&&doc.ops.includes(target)) select(target,true)
+}})
 function list() {
   const q=$('search').value.trim().toLowerCase()
-  const all=q?doc.ops.filter(op=>[op.name,...op.links,info(op).name,'#'+op.id].some(s=>s.toLowerCase().includes(q))):doc.pages[+$('page').value].ops
   const box=$('list')
   box.replaceChildren()
-  const matches=all.slice(0,1000)
-  if(!matches.includes(selected) && all.includes(selected)) matches.push(selected)
-  for(const op of matches) {
-    const b=element('button',undefined,box,()=>select(op))
-    b.title=op.page.name+' · '+info(op).name+' #'+op.id
-    b.ondblclick=()=>render(op)
-    element('i',undefined,b).style.setProperty('--tag',colors[info(op).group]||'#9da6b6')
-    element('span',label(op),b)
-    element('em',op.name?info(op).name:'#'+op.id,b)
-    if(op===selected) b.className='selected'
+  box.hidden=!q
+  $('page').hidden=!!q
+  if(!q) return
+  for(const page of doc.pages) for(const op of page.ops) {
+    if(![op.name,...op.links,info(op).name,'#'+op.id].some(s=>s.toLowerCase().includes(q))) continue
+    const b=element('button',label(op)+' · '+page.name,box,()=>select(op,true))
+    b.title=info(op).name+' #'+op.id
+    if(box.childElementCount>=1000) return
   }
-  if(all.length>matches.length) element('p','Showing the first 1,000 matches. Refine the search.',box)
-  if(!all.length) element('p','No operators',box)
-  box.querySelector('.selected')?.scrollIntoView({block:'nearest'})
+  if(!box.childElementCount) element('p','No matches',box)
 }
 function select(op,navigate=false) {
   selected=op
-  if(op && (navigate||!$('search').value)) {
-    $('search').value=''
-    $('page').value=op.page.id
-  }
+  if(op) $('page').value=op.page.id
+  $('search').value=''
   list()
-  const flow=$('flow'), panel=$('params')
-  flow.replaceChildren()
+  const panel=$('params'),page=doc.pages[+$('page').value]
+  grid.draw(page,op,navigate)
   panel.replaceChildren()
   $('index').textContent=op?'#'+op.id:''
-  $('source').textContent=op?op.page.name:''
+  $('source').textContent=page.name
   if(!op) return
   const meta=info(op)
-  const card=item=>{
-    const button=element('button',undefined,flow,()=>select(item,true))
-    button.style.setProperty('--tag',colors[info(item).group]||'#c3c9d9')
-    element('b',info(item).name,button)
-    element('span',item.name||'#'+item.id,button)
-    if(item===op) button.className='selected'
-  }
-  inputs(op).forEach(card)
-  if(inputs(op).length) element('span','→',flow)
-  card(op)
-  const consumers=doc.ops.filter(i=>i.inputs.includes(op)||(op.name && i.links.includes(op.name)))
-  if(consumers.length) element('span','→',flow)
-  consumers.slice(0,30).forEach(card)
-  flow.querySelector('.selected').scrollIntoView({block:'nearest',inline:'center'})
   element('h3',label(op),panel)
   element('p',meta.group+'  /  '+meta.name+(op.animations?'  /  '+op.animations+' animation ops':''),panel)
   const actions=row(panel)
   element('button','Preview',actions,()=>render(op))
   const model=doc.custom
   if(model) {
-    element('button','Delete',actions,()=>edit(p=>{
-      p.nodes.splice(op.id,1)
-      for(const n of p.nodes) n.inputs=n.inputs.filter(v=>v!==op.name)
-    },Math.max(0,op.id-1)))
     const field=element('input',undefined,row(panel))
     field.value=op.name
     field.setAttribute('aria-label','Operator name')
     field.onchange=()=>edit(p=>{
       const value=field.value.trim()
       p.nodes[op.id].name=value
-      for(const n of p.nodes) n.inputs=n.inputs.map(v=>v===op.name?value:v)
+      for(const n of p.nodes) if(n.local===op.name) n.local=value
     })
     if(op.store) {
       element('h4','Imported store',panel)
@@ -186,25 +166,7 @@ function select(op,navigate=false) {
       field.setAttribute('aria-label','Text')
       field.onchange=()=>edit(p=>{p.nodes[op.id].text=field.value})
     }
-    if(!sources.has(op.code)) {
-      element('h4',op.code===514?'Inputs · mesh, then bitmap':'Inputs',panel)
-      const makeInput=(value,i)=>{
-        const r=row(panel)
-        const picker=element('select',undefined,r)
-        option(picker,'＋ Input','')
-        for(const other of doc.ops) if(other!==op) option(picker,other.name,other.name)
-        picker.value=value
-        picker.onchange=()=>edit(p=>{
-          const arr=p.nodes[op.id].inputs
-          if(picker.value) arr[i]=picker.value
-          else arr.splice(i,1)
-        })
-      }
-      op.inputs.forEach((v,i)=>makeInput(v.name,i))
-      const max=[0xc1,0x24,0x92].includes(op.code)?64:[0x2a,0xe8].includes(op.code)?3:
-        [514,9,0x2d,0x30,0x8f,0xe7].includes(op.code)?2:1
-      if(op.inputs.length<max) makeInput('',op.inputs.length)
-    }
+    for(const input of op.inputs) element('button',label(input),row(panel),()=>select(input,true))
   } else {
     if(doc.names.get(op.name)===op) {
       const button=element('button','Use in new project',row(panel),()=>{
@@ -233,7 +195,7 @@ function select(op,navigate=false) {
       if(!Number.isFinite(v)) return
       if(model) edit(p=>{p.nodes[op.id].values=Array.from(op.u,(x,j)=>i===j?v:isFloat(meta.types[j])?op.f[j]:x)})
       else {
-        remember({op,i,value:op.u[i]})
+        remember({id:op.id,i,value:op.u[i]})
         ;(float?op.f:op.u)[i]=v
         render(root)
       }
@@ -253,28 +215,32 @@ function edit(fn,id=selected?.id) {
   try {
     const next=projectDoc(model,classes,doc.library)
     remember({doc,id:selected?.id})
-    install(next,id)
+    install(next,id,undefined,true)
   } catch(e) {select(selected);error(e)}
 }
-function install(next,id,store) {
+function install(next,id,store,keep=false) {
+  const page=keep?+$('page').value:0
+  const preview=keep&&root!==output&&next.ops.length>=doc.ops.length?root?.id:null
   doc=next
   output=doc.root||doc.names.get(store)||doc.names.get('101')||doc.names.values().next().value||doc.ops.at(-1)
   if(!output) throw Error('Empty .k document')
   $('page').replaceChildren()
-  for(const p of doc.pages) option($('page'),p.id+'   '+p.name,p.id)
-  $('page').hidden=!!doc.custom
-  $('add').hidden=!doc.custom
-  $('add').lastElementChild.disabled=!doc.library
+  for(const p of doc.pages) option($('page'),'  '.repeat(Math.min(12,p.level))+p.name,p.id)
+  $('page').value=page
+  for(const opt of [...$('add').options].slice(1)) {
+    const code=+opt.value
+    opt.hidden=opt.disabled=doc.custom?code===515&&!doc.library:!classes[code].conv
+  }
   $('music').hidden=!music || doc.music!=='kkrieger6.v2m'
   if($('music').hidden) {music?.pause();$('music').classList.remove('active')}
   $('search').value=''
   $('summary').textContent=doc.pages.length+(doc.pages.length===1?' page':' pages')+'  /  '+doc.ops.length.toLocaleString('en-US')+' operators  /  '+(doc.custom?'Web project':'Werk v'+doc.version)
-  $('total').textContent=doc.ops.length.toLocaleString('en-US')
-  select(doc.ops[id]||(doc.custom?doc.ops[0]:output),true)
-  render()
+  $('total').textContent=doc.pages.length.toLocaleString('en-US')
+  select(doc.ops[id]||(keep?doc.pages[page].ops[0]:doc.custom?doc.ops[0]:output),!keep)
+  render(doc.ops[preview]||output)
 }
 function load(name,data,store) {
-  const next=/\.k$/i.test(name)?readWerk(data):projectDoc(data instanceof ArrayBuffer?JSON.parse(new TextDecoder().decode(data)):data,classes)
+  const next=/\.k$/i.test(name)?readWerk(data):projectDoc(stackProject(data instanceof ArrayBuffer?JSON.parse(new TextDecoder().decode(data)):data,classes),classes)
   fileName=name
   $('filename').textContent=name
   history.length=0
@@ -293,22 +259,53 @@ $('home').onclick=()=>{render();if(!doc.custom) select(output,true)}
 $('pause').onclick=()=>{paused=!paused;view.pause(paused);$('pause').textContent=paused?'▶':'Ⅱ'}
 $('time').oninput=()=>view.seek(+$('time').value)
 $('search').oninput=list
-$('page').onchange=()=>{$('search').value='';select(doc.pages[+$('page').value].ops[0])}
-$('add').onchange=()=>{
-  const code=+$('add').value
-  $('add').value=''
-  let name=classes[code].name
-  for(let i=2;doc.names.has(name);i++) name=classes[code].name+' '+i
-  const accepts=selected && !(classes[code].group==='IPP' && isBitmap(selected))
-  const inputs=accepts&&!sources.has(code)?[selected.name]:[]
-  const store=code===515?doc.library.names.keys().next().value:undefined
-  edit(p=>p.nodes.push({name,code,inputs,store,values:[...defaults.get(code)]}),doc.ops.length)
+$('page').onchange=()=>{$('search').value='';select(doc.pages[+$('page').value].ops[0],true);$('sheet').focus()}
+function unique(nodes,name) {
+  let value=name
+  for(let i=2;nodes.some(n=>n.name===value);i++) value=name+' '+i
+  return value
+}
+function binary(ps,remove,add,id) {
+  try {
+    const next=changeWerk(doc,ps,remove,add)
+    remember({buffer:doc.buffer,id:selected?.id,store:output.name})
+    install(next,id,output.name,true)
+    return true
+  } catch(e) {error(e);return false}
+}
+function change(ps,copy,remove=new Set()) {
+  const ids=ps.map(({op},i)=>copy?doc.ops.length+i:op.id)
+  const id=ids[0]??doc.ops.filter(o=>!remove.has(o)).findIndex(o=>o.page===selected?.page&&o.page.ops.includes(o))
+  if(doc.custom) edit(p=>{
+    for(const {op,x,y,width,bypass=op.bypass} of ps) {
+      const n=p.nodes[op.id]
+      if(copy) p.nodes.push({...structuredClone(n),name:unique(p.nodes,n.name),x,y,width})
+      else Object.assign(n,{x,y,width,bypass})
+    }
+    p.nodes=p.nodes.filter((n,i)=>!remove.has(doc.ops[i])&&!remove.has(doc.names.get(n.local)))
+  },id)
+  else {
+    const extra=copy?ps.map(({op,x,y,width})=>({copy:op,page:op.page,x,y,width})):[]
+    if(!binary(copy?[]:ps,remove,extra,id)) return
+  }
+  return ids
+}
+function add(code,placement) {
+  const id=doc.ops.length,store=code===515?doc.library.names.keys().next().value:undefined
+  const node={...placement,name:unique(doc.ops,classes[code].name),code,inputs:[],store,values:[...defaults.get(code)]}
+  if(doc.custom) edit(p=>p.nodes.push(node),id)
+  else {
+    const {u}=projectDoc({version:1,nodes:[node]},classes).ops[0]
+    binary([],new Set(),[{...placement,page:doc.pages[+$('page').value],code,conv:classes[code].conv,u}],id)
+  }
+  if(selected?.id===id) grid.draw(selected.page,selected,true)
 }
 $('undo').onclick=()=>{
   const last=history.pop()
   if(!last) return
-  if(last.doc) install(last.doc,last.id)
-  else {last.op.u[last.i]=last.value;select(last.op,true);render(root)}
+  if(last.buffer) install(readWerk(last.buffer),last.id,last.store,true)
+  else if(last.doc) install(last.doc,last.id,undefined,true)
+  else {const op=doc.ops[last.id];op.u[last.i]=last.value;select(op,true);render(root)}
   $('undo').disabled=!history.length
 }
 $('report').onclick=()=>{
@@ -342,7 +339,8 @@ $('save').onclick=()=>{
 window.addEventListener('beforeunload',e=>{if(changed){e.preventDefault();e.returnValue=true}})
 window.addEventListener('keydown',e=>{
   if(e.target.matches('input,select')) return
-  if(e.ctrlKey && e.code==='KeyZ') $('undo').click()
+  if((e.ctrlKey||e.metaKey)&&e.code==='KeyZ') {e.preventDefault();$('undo').click()}
+  if((e.ctrlKey||e.metaKey)&&e.code==='KeyS') {e.preventDefault();$('save').click()}
   if(e.code==='KeyR' && view.playing) play()
 })
 const files=JSON.parse($('files')?.textContent||'{}')
