@@ -161,6 +161,10 @@ export function softwareRenderer(canvas) {
         a[i]=pos.x;a[i+1]=pos.y;a[i+2]=-pos.z
         if(-pos.z<near) crosses=true
         a[i+3]=uv?.getX(v)||0;a[i+4]=uv?.getY(v)||0
+        if(mat.isMeshBasicMaterial) {
+          mat.color.toArray(a,i+5)
+          continue
+        }
         dir.fromBufferAttribute(n,v).applyNormalMatrix(normal)
         let r=werk?0:.16,g=werk?0:.16,b=werk?0:.17
         for(const {pos:l,light} of lights) {

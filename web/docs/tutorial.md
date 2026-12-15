@@ -2,7 +2,7 @@
 
 Build a [stone texture](#textures), [model a rotor](#modeling), [animate a four-second loop](#animation), and [make a game](#game). The [operator guide](#operators) explains which tools to use for each job.
 
-Each lesson starts with a finished example. Click **Open** and select the corresponding JSON file from `web/docs/examples/` in this checkout. To build it yourself, choose **New → Blank** unless the lesson specifies a template. Save before switching projects.
+Each lesson starts with a finished example. Click **Open** and select the corresponding `.k` file from `web/docs/examples/` in this checkout. To build it yourself, choose **New → Blank** unless the lesson specifies a template. Save before switching projects.
 
 ## 1. Start the editor
 
@@ -24,17 +24,17 @@ The editor initially opens the supplied project. Choose a page in **Pages** or u
 
 1. Choose **New → Demo**. The template contains a ring of repeated fins and other animated geometry.
 2. Find **Crown** on the operator page. Click it to see its parameters, then double-click it to preview the repeated fins on their own.
-3. Check the inputs to **Fin**. The **Fin block** mesh and **Grain** bitmap sit side by side directly above it. **Fin** is a **Surface** operator. It spans both blocks so that it can texture the mesh. **Crown** then repeats the textured mesh.
+3. Select **Fin**. It is a **MatLink** operator. The block immediately above it supplies the mesh. The **Material** field points to **Fin material**, whose **Texture 1** field points to **Grain**. Click the named input buttons to follow those links.
 
 ```text
-             [ Fin block ][  Grain   ]
-             [         Fin           ]
-             [        Crown          ]
+[ Fin block ]    [ Grain ]       [ Fin material ]
+[ Fin       ]
+[ Crown     ]
 ```
 
-**The grid determines the connections.** An operator reads overlapping blocks in the row immediately above it, from left to right. An empty row breaks the connection. Named loads can bring in an output from another page.
+**The grid determines stacked inputs.** A block reads overlapping operators in the row immediately above it, from left to right. An empty row breaks the connection. Named links can cross gaps and pages. This lets several meshes share the same material.
 
-4. Drag the right edge of **Fin** left until it overlaps only **Fin block**. Double-click **Fin** to inspect the untextured result. Press **Ctrl+Z** to restore the width.
+4. Select **Fin** and clear the **Material** menu. Preview the result, then press **Ctrl+Z** to restore the link.
 5. Select **Crown**. Change **Count** from 48 to 12 and press Tab. The step between copies is still 1/48 of a turn, so the fins occupy a quarter of the ring. Set **Rotate Y** to 0.08333333 (1/12) to close the ring with twelve fins.
 
 ### Reading the recipes
@@ -48,7 +48,7 @@ Click **Output** to see the combined result of the stacks. A block with another 
 <a id="textures"></a>
 ## 3. Create textures from patterns
 
-Open [Stone.json](examples/Stone.json) and double-click **Merge**. The dark seams come from **Cell**. The variation inside each stone comes from **Perlin**. Double-click each input to see what it contributes.
+Open [Stone.k](examples/Stone.k) and double-click **Merge**. The dark seams come from **Cell**. The variation inside each stone comes from **Perlin**. Double-click each input to see what it contributes.
 
 ![Merge preview showing mottled turquoise cells and its two bitmap inputs](images/Merge.png)
 
@@ -68,37 +68,40 @@ Changing **Seed** rearranges the pattern while preserving the other controls. Re
 
 1. Put the **Cell** recipe beside **Perlin**. Set Perlin Frequency to 2, Octaves to 4, Fadeoff to 0.55, Seed to 10 and its colors to `#607080` and `#ffffff`.
 2. Stretch **BITMAP / Merge** across both in the next row. Set **Mode** to 2. This multiplies corresponding colors. White areas of the noise preserve the stone color and darker areas dim it. Compare Mode 0 for addition or Mode 1 for left minus right.
-3. Put **MESH / Cube** to the left of **Merge**, on the **same row as Merge**. Span both with **MATERIAL / Surface** directly below. Keep **Tint** white. Double-click **Surface**.
+3. Add **Material** in an empty column. Give it the name *Stone material*. Choose **Merge** in **Texture 1**. Leave the color white. The default combiner starts with Color 1 and multiplies it by the texture.
+4. Place **MESH / MatLink** directly below a **Cube**. Select Stone material in **Material**. Double-click MatLink.
 
 ```text
-          [ Cell  ][ Perlin ]
-[ Cube   ][      Merge      ]
-[          Surface          ]
+[ Cell  ][ Perlin ]                    [ Material ]
+[      Merge      ]    [ Cube    ]
+                       [ MatLink ]
 ```
 
-![Stone texture applied to a cube, with Surface spanning Cube and Merge](images/Surface.png)
+![The MatLink inspector shows the reference to the material that textures the cube](images/MatLink.png)
 
-Change **Tile scale** from 1 to 3 to repeat the pattern three times along each texture axis. A higher value makes each stone look smaller. **Tint** multiplies the finished colors. **Glow** brightens the material. To soften just the grain, move Perlin up one row and insert **BITMAP / Blur** in its old position. To soften the seams too, put Blur below Merge and realign Cube with Blur.
+To repeat the pattern three times, set **ScaleUV Tex1** on Material to 3. The default Tex 1 Flags include scaled UVs. Change **Color 1 RGB** to tint the result. The numeric **Color 1** field selects how the color is combined. A value of 16 sets the base color and **Tex 1** at 64 multiplies by the first texture. Use **Light flags** 0 for an unlit material. It stays visible in darkness without illuminating nearby objects.
+
+To soften just the grain, move Perlin up one row and insert **BITMAP / Blur** in its old position. To soften the seams as well, put Blur below Merge and choose Blur in Texture 1.
 
 <a id="modeling"></a>
 ## 4. Model an object from a sketch
 
-Open [Rotor.json](examples/Rotor.json). Imagine the silhouette as a central cylinder and eight identical blades. Model one blade, offset it from the axis, then repeat it. This approach also works for spokes, petals and gear teeth.
+Open [Rotor.k](examples/Rotor.k). Imagine the silhouette as a central cylinder and eight identical blades. Model one blade, offset it from the axis, then repeat it. This approach also works for spokes, petals and gear teeth.
 
 Coordinates use X for width, Y for height and Z for depth. Positive Y points up. Rotation fields use **turns**. Divide degrees by 360, so 90° is 0.25 and 45° is 0.125. Scale changes size, rotation changes orientation and translation changes position.
 
 ```text
 [ Blade  ]             Blade = Cube
-[ Copper ] [ Hub   ]   Copper and Steel = Surface, Hub = Cylinder
+[ Copper ] [ Hub   ]   Copper and Steel = MatLink, Hub = Cylinder
 [ Blades ] [ Steel ]   Blades = SCENE / Multiply
 [      Rotor       ]   SCENE / Add
 [       Tilt       ]   SCENE / Transform
-[     Animate      ]   SCENE / Animate
+[      Turn        ]   SCENE / Transform
 ```
 
-1. **Shape the blade.** Add **Cube**. Set Scale X/Y/Z to `1.6, 0.3, 0.55`, Rotate X to `0.08` and Translate X to `1.35`. The blade center now sits 1.35 units from the origin. Add **Surface** below it with Tint `#ff8034` and Glow 0.25.
-2. **Repeat it.** Below the surface add **SCENE / Multiply**. Clear the default Translate X of 2 to **0**. Set Rotate Y to 0.125 and Count to 8. Preview the result. Each copy takes another step around the origin. If you see a single block, check the offset on the original cube. If the ring walks sideways, check the translation on Multiply.
-3. **Make the hub.** Beside the first surface add **Cylinder**. Directly beneath it add a second **Surface**, tinted `#62bfff` with Glow 0.3. Align the bottom of this stack with **Blades**.
+1. **Shape the blade.** Add **Cube**. Set Scale X/Y/Z to `1.6, 0.3, 0.55`, Rotate X to `0.08` and Translate X to `1.35`. The blade center now sits 1.35 units from the origin. Create a Material with Color 1 RGB `#ff8034` and Light flags 0. Put **MatLink** below the cube and choose that material.
+2. **Repeat it.** Below MatLink add **SCENE / Multiply**. Clear the default Translate X of 2 to **0**. Set Rotate Y to 0.125 and Count to 8. Preview the result. Each copy takes another step around the origin. If you see a single block, check the offset on the original cube. If the ring walks sideways, check the translation on Multiply.
+3. **Make the hub.** Beside the first MatLink add **Cylinder**. Directly beneath it add a second **MatLink** linked to a blue Material (`#62bfff`, Light flags 0). Align the bottom of this stack with **Blades**.
 4. **Group the pieces.** Stretch **SCENE / Add** under Blades and Steel. Below Add place **SCENE / Transform** with Rotate X 0.25. This turns the entire assembly upright. Preview **Tilt** and drag to orbit.
 
 ### Change the silhouette
@@ -107,18 +110,20 @@ Choose the operation according to what needs to change. Use **Wireframe** to see
 
 - **Straight segment to curved pipe.** Start a separate **Cylinder** with Facets 24, Slices 24 and Mode 2. Mode 2 puts its base at Y = 0. Add **MESH / Transform** with Scale `0.25, 4, 0.25`. Add **Bend 2** with Center X `-2.55`, Length 4 and Angle 0.25. The offset sets the bend radius. Compare Slices 2 and 24. The bend moves existing vertices, so long faces need subdivisions along the bend.
 - **Box to tapered tower.** Put **MESH / Extrude** under a fresh **Cube**. Set Select 8, Mode 4, Count 1, Distance/Dir Y 1 and Scale X/Z 0.5. Keep Scale Y at 1. This extends the top face and halves its width and depth. Try Count 4 and Rotation Y 0.125 for a twisted taper. The original cube face masks are 1 and 2 for −X and +X, 4 and 8 for −Y and +Y, 16 and 32 for −Z and +Z.
-- **Smooth surface to uneven terrain.** Put a **Grid** with 32 divisions on both axes beside **BITMAP / Perlin**. Span both with **MESH / Displace**. Set its three amplitude components to `0, 0.4, 0`. Bright and dark texels move vertices in opposite directions along the surface normal. Orbit to see the profile. Add a Surface beneath Displace to color the result.
+- **Smooth surface to uneven terrain.** Put a **Grid** with 32 divisions on both axes beside **BITMAP / Perlin**. Span both with **MESH / Displace**. Set its three amplitude components to `0, 0.4, 0`. Bright and dark texels move vertices in opposite directions along the surface normal. Orbit to see the profile. Add a MatLink with a material beneath Displace to color the result.
 
 For a more complex model, build each distinct part separately. A chair can use one scaled cube for a seat, a second for the back, and a leg copied twice along X and then twice along Z. Combine the branches with Add and place the final Transform below it. Add groups the parts and preserves their intersecting faces. For a doorway, build two posts and a lintel around the opening. The web palette has no general Boolean cutter or freehand vertex editor.
 
 <a id="animation"></a>
 ## 5. Animate a four-second demo
 
-Continue with **Tilt** from the rotor lesson. Add **SCENE / Animate** below it. Set Turns/s X and Y to 0, Turns/s Z to 0.25, Bounce to 0.5 and Cycles/s to 0.5. Choose **Output**. The time bar appears beneath the preview when the output includes motion.
+Continue with **Tilt**. Put another **SCENE / Transform** below it and name it Turn. The animation belongs to the parameter that changes. A column of animation instructions reads a variable, performs arithmetic and writes the answer into that parameter each frame.
 
-![Rotor with Animate selected, its five motion controls, and the paused time bar at 0.25 seconds](images/Animate.png)
+1. Under **Animation**, choose **Rotate Z** and click **Add expression**. Keep Variable **Time**, enter 0.25 in **Multiply by**, leave Function **Linear**, then click **Apply**. The angle in turns is elapsed seconds × 0.25.
+2. Add an expression for **Translate Y**. Use **Time**, Multiply by 0.5, Function **Sin** and Amplitude 0.5. Click **Apply**. The vertical offset is half a unit times the sine of half a turn per second.
+3. Choose **Output**. The model makes one turn and two complete vertical cycles every four seconds. **Remove** on an expression returns that parameter to its static value.
 
-**Turns/s** is a speed. At 0.25 turns per second, one turn takes four seconds. **Bounce** is the maximum vertical distance from the starting height. **Cycles/s** is the number of complete up-and-down cycles per second. At 0.5 the rotor bobs twice per turn.
+![The Turn transform with a rotation expression and the preview time bar](images/Turn.png)
 
 Pause with the button to the left of the slider. Drag the slider and watch the seconds readout. Track one blade by temporarily changing Blades Count to 1, since eight identical blades hide some rotations.
 
@@ -133,16 +138,16 @@ Pause with the button to the left of the slider. Drag the slider and watch the s
 
 Restore Count 8. For a ten-second loop, try 0.1 turns/s and 0.3 cycles/s. Multiply each speed by the loop length. Whole numbers mean every motion returns to its starting phase together.
 
-To animate two elements independently, give each stack its own Animate. Try a **Torus → Surface → Animate** beside the rotor with Turns/s Y 0.5 and Bounce 0. Choose **Output** to see both. Put one Animate beneath a shared Add when the parts should move together.
+Give each independently moving branch its own Transform. A Transform below Add moves the whole assembly. A Delay below Transform can supply the animation variable from a switch. The [door example](game-development.md#4-build-the-door) shows how.
 
-The slider displays a 60-second window and wraps its readout. It samples motion at a time. New JSON projects use continuous rotation and bounce. The editor can play imported camera curves and timed events, but it has no keyframe track editor for authoring new camera cuts or timed cues.
+The slider displays a 60-second window. The web expression editor supports linear, sine, cosine, pulse and ramp functions. Imported documents can contain more complex expressions and splines.
 
 <a id="game"></a>
 ## 6. Build a collection game
 
 For connected rooms, doors, triggers and checkpoints, see the [game development guide](game-development.md).
 
-Open [Beacon.json](examples/Beacon.json). Click **Play** and collect the three floating beacons. Use **WASD** to move, the arrow keys or captured mouse to look, **Space** to jump and **Left Shift** to run. **R** restarts. **Stop** or **Escape** returns to editing.
+Open [Beacon.k](examples/Beacon.k). Click **Play** and collect the three beacons. Use **WASD** to move, the arrow keys or captured mouse to look, **Space** to jump and **Left Shift** to run. **R** restarts. **Stop** or **Escape** returns to editing.
 
 ![Beacon example with the spawn, room, visible floor, pillars, perimeter, collectibles and overhead light arranged as independent stacks](images/Collectibles.png)
 
@@ -151,17 +156,17 @@ Open [Beacon.json](examples/Beacon.json). Click **Play** and collect the three f
 Start with **New → Blank**. Leave a column between the stacks below. Use **Output** before each play test so that the spawn, room and objective are all present.
 
 1. **Set the playable bounds.** Add **MESH / CollCube**. The first six fields are paired minimum and maximum coordinates for X, Y and Z. Enter `-10, 10, 0, 12, -10, 10`. Set Mode 0 for a room. The floor of this volume is at Y = 0.
-2. **Draw the floor.** In a separate stack add **Cube** with Scale `20, 0.2, 20` and Translate Y `-0.1`. Its upper face meets the room floor exactly. Add **Surface** below, tinted `#586781`. The collision volume defines where the player can walk. The cube gives that volume a visible floor.
+2. **Draw the floor.** In a separate stack add **Cube** with Scale `20, 0.2, 20` and Translate Y `-0.1`. Its upper face meets the room floor exactly. Add **MatLink** below, linked to a Material colored `#586781`. The collision volume defines where the player can walk. The cube gives that volume a visible floor.
 3. **Place the player.** Add **SCENE / Respawn** at `0, 1.7, -8`, Zone 1, Direction 0. The camera faces positive Z. Add **SCENE / Light** separately at `0, 4, 0` with Range 14. Press Play and check movement before adding obstacles.
-4. **Add an objective.** Add **GAME / Pickup** at `-4, 1, 4`. Test with just one beacon. Approaching it should end the game with “All beacons collected”.
-5. **Spread three beacons around the room.** Put **SCENE / Multiply** beneath Pickup. Set Translate X to 0, Rotate Y to 0.33333333 and Count to 3. Each copy rotates 120° about the room center. The win condition counts the resulting pickups automatically.
-6. **Add obstacles.** Make a Cube of size `1.4, 6, 1.4` at `-7, 3, 0`. Place **MESH / AutoColl** below with Mode 1, then Surface, then **SCENE / Multiply** with Translate X 3.5 and Count 5. Walk into a pillar and through a gap. The example file uses the equivalent built-in solid flag on its pillar cube (Crease mode 33).
+4. **Make a collectible.** Stack Sphere, Transform and Event. Set Translate Y to 1 on Transform. Name the Event *Gem*. Make a separate CollCube with X from −5 to −3, Y from 0 to 2 and Z from 3 to 5. Set Mode 2, Item Event Gem, When **Collect once**, Action **Enable switch**, Condition Switch 0 and Output Switch 16.
+5. **Declare the goal.** Add a separate State. Set Switch 1, Value 4, Condition 0, Cond. Switch 16 and Cond. Value 1. Collecting the gem enables switch 16. State then requests the level-complete state. To require several items, see the [collection example](game-development.md#items-and-opponents).
+6. **Add obstacles.** Make a Cube of size `1.4, 6, 1.4` at `-7, 3, 0`. Place **MESH / AutoColl** below with Mode 1, then MatLink, then **SCENE / Multiply** with Translate X 3.5 and Count 5. Walk into a pillar and through a gap. The example file uses the equivalent built-in solid flag on its pillar cube (Crease mode 33).
 
-For an illuminated boundary like the example, make a thin cube of size `20, 0.1, 0.15` at `0, 0.1, 9.9`. Give it a cyan Surface with Glow 2. Use Multiply with Translate X 0, Rotate Y 0.25 and Count 4.
+For an illuminated boundary like the example, make a thin cube of size `20, 0.1, 0.15` at `0, 0.1, 9.9`. Give it a MatLink referencing an unlit cyan material. Use Multiply with Translate X 0, Rotate Y 0.25 and Count 4.
 
 ### Add a moving opponent
 
-Save your room. Open **New → Game** to inspect the template. Find **Hunter** and follow its first input with **G**. **Drone** supplies a Sphere, **Red** colors it and **Hunter** is the Monster operator. Compare the model preview with the full game. To reproduce that branch in your room, stack **Sphere → Surface → SCENE / Monster**. Use a red tint and set **Pos X**, **Pos Y** and **Pos Z** to `3, 1, 5`. Start with **Speed** 2 and **Notice-Radius** 18. Play from the spawn and approach the opponent. Adjust one parameter at a time to see how early it reacts and how fast it closes the distance.
+Save your room. Open **New → Game** to inspect the template. Find **Hunter** and follow its first input with **G**. **Drone** supplies a Sphere, **Red** colors it and **Hunter** is the Monster operator. Compare the model preview with the full game. To reproduce that branch in your room, stack **Sphere → MatLink → SCENE / Monster**. Link a red Material and set **Pos X**, **Pos Y** and **Pos Z** to `3, 1, 5`. Start with **Speed** 2 and **Notice-Radius** 18. Play from the spawn and approach the opponent. Adjust one parameter at a time to see how early it reacts and how fast it closes the distance.
 
 <a id="operators"></a>
 ## 7. Choose an operator
@@ -178,20 +183,20 @@ The group tells you what kind of data you are editing. For example, **BITMAP / B
 | Mesh selection | Select All, Select Cube, SelectSphere, Select Random | Mark regions for later operations. Match the modifier selector to the mask you set. |
 | Mesh editing | Extrude, Bevel, Subdivide, Delete Faces, Invert | Extend faces, shape edges, increase triangle density, open holes or flip winding. |
 | Mesh deformation | Transform, Bend 2, Perlin, Displace | Reposition geometry, curve it, perturb vertices with noise or deform it from a bitmap. |
-| Mapping and material | UVProject, TransEx, Surface | Generate texture coordinates, transform a vertex attribute such as UVs or apply color and a bitmap. |
-| Scene assembly | Add, Transform, Multiply, Light, Animate | Collect branches, place them, repeat them, illuminate them or move them over time. |
-| Game and collision | Respawn, CollCube, AutoColl, Pickup, Monster | Set the starting view, define walkable space and obstacles, and add objectives and opponents. |
+| Mapping and material | UVProject, TransEx, Material, MatLink | Generate texture coordinates, transform a vertex attribute such as UVs or apply color and a bitmap. |
+| Scene assembly | Add, Transform, Multiply, Light, Delay | Collect branches, place them, repeat them, illuminate them or move them over time. |
+| Game and collision | Respawn, CollCube, AutoColl, Event, State, Monster | Set the starting view, define walkable space and obstacles, and add objectives and opponents. |
 | Image effects (IPP) | Blur, Crashzoom, Sharpen, Color, Merge, Mask | Process a rendered frame. In imported projects, follow the inputs to find the source viewport. |
-| Library | Werk store | Read a named output from an embedded Werk document. |
+| References | Store, Load | Read a named output from an embedded Werk document. |
 
 ## 8. Save, reopen and diagnose problems
 
-**Save** downloads a document. Projects made with **New** save as JSON. Imported Werk files save as `.k`. Use **Open** to reload the download. To reuse a named output from a `.k` file, select it and choose **Use in new project**. The JSON embeds the library. Select **Werk store** to change the source.
+**Save** downloads a document. New documents save as `.k`. Use **Open** to reload them. **Use in new project** embeds an imported file as a library. In those compositions, choose the named output through **Load → Library**. The embedded file and its surrounding graph are packaged together as JSON. The editor also uses JSON to preserve characters outside the Windows-1252 character set used for `.k` strings.
 
 | Symptom | Check |
 | --- | --- |
 | A block seems to have no effect | Double-click it, inspect its input buttons, then press **G** to follow the first input. Check for a row gap or accidental overlap. |
-| The texture disappears | Check the order **mesh, bitmap** above Surface. Check that the right edge reaches the bitmap. |
+| The texture disappears | Check MatLink’s Material link and the material’s Texture 1 link. |
 | The time bar disappears | Press **Shift+S** to return to the full output. A static intermediate mesh has no motion. |
 | A wall is visible but passable | Check its collision mode and ensure that the collision branch reaches the full output. |
 | A complex imported scene looks incomplete | Open **Compatibility** to inspect skipped operators. Supported operators can also approximate individual settings. |

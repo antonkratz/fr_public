@@ -5,7 +5,7 @@ import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Col
 import {fits} from './src/page.js'
 import {readWerk,changeWerk} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
-import {stackProject,fromStore,template,projectDoc,extendClasses} from './src/projects.js'
+import {stackProject,fromStore,template,projectDoc,openProject,writeProject} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
 import {zoneOrigin} from './src/runtime.js'
 import {visibleSectors} from './dist/view.js'
@@ -18,7 +18,7 @@ import {effects} from './src/effects.js'
 const source='../werkkzeug3_kkrieger/data/'
 const read=name=>Uint8Array.from(readFileSync(source+name)).buffer
 const classes=JSON.parse(readFileSync('dist/classes.json'))
-extendClasses(classes)
+
 const doc=readWerk(read('kkrieger3383.k'))
 const level=compile(doc,doc.names.get('101'))
 
@@ -35,7 +35,12 @@ test('read every supplied branch document and reject partial data',()=>{
 })
 
 test('stack width, order, row gaps and bypass determine web inputs after reopening',()=>{
-  const p=stackProject(template('Demo'),classes)
+  const p=stackProject({version:1,nodes:[
+    {name:'Grain',code:0x22,inputs:[],values:[]},
+    {name:'Fin block',code:0x81,inputs:[],values:[]},
+    {name:'Fin',code:0x8f,inputs:['Fin block','Grain'],values:[]},
+    {name:'Crown',code:0xc2,inputs:['Fin'],values:[]}
+  ]},classes)
   const inputs=name=>projectDoc(p,classes).names.get(name).inputs.map(o=>o.name)
   const [grain,block,fin]=p.nodes
   assert.deepEqual(inputs('Fin'),['Fin block','Grain'])
@@ -98,10 +103,9 @@ test('level 101 contains geometry, rooms and monsters, with navigable spawns',()
 
 test('Passage keeps cross-page links, door collision, visibility and progression after reload',()=>{
   const project=template('Passage')
-  projectDoc(project,classes)
-  const d=projectDoc(JSON.parse(JSON.stringify(project)),classes)
+  const d=openProject(writeProject(projectDoc(project,classes),classes),classes)
   const scene=compile(d,d.root)
-  assert.equal(d.pages.length,3)
+  assert.equal(d.pages.length,4)
   assert.equal(d.names.get('First hall').inputs[0],d.names.get('Second hall').inputs[0])
   assert.deepEqual(scene.rooms.map(r=>r.sector),['South','North'])
   const game=createGame(scene,scene.spawns[0])
@@ -373,12 +377,14 @@ test('web game round trip, collision, hits and pickup objective',()=>{
   game.reload=0
   fire(game,scene)
   assert.equal(game.score,1)
-  assert.equal(game.pickups.length,4)
-  for(const pickup of game.pickups) {
-    game.player.copy(pickup.position).setY(1.7)
-    tick(game,scene,new Set(),.01)
+  assert.equal(game.zones.length,4)
+  for(const zone of game.zones) {
+    assert.ok(zone.item.visual.length)
+    assert.equal(game.ended,'')
+    zone.box.getCenter(game.player).setY(1.7)
+    tick(game,scene,new Set(),.03)
   }
-  assert.equal(game.ended,'All beacons collected')
+  assert.equal(game.ended,'Level complete')
 })
 
 test('cylinder origin is independent of caps and preserves rim selections',()=>{
@@ -526,12 +532,54 @@ test('Canvas fallback clips at the near plane and depth tests in either draw ord
 test('animated demo reuses the bitmap and repeats the fin',()=>{
   const d=projectDoc(template('Demo'),classes)
   const scene=compile(d,d.root)
-  assert.equal(scene.items.find(i=>i.motion).motion.length,48)
+  assert.equal(scene.items.find(i=>i.control?.name==='Revolve').children.length,48)
   const op=d.names.get('Grain')
   const pixels=bitmapReader(d,32)(op)
   assert.deepEqual(pixels,bitmapReader(d,32)(op))
   op.u[5]++
   assert.notDeepEqual(pixels,bitmapReader(d,32)(op))
+})
+
+test('new documents round-trip original operator records, links and expressions',()=>{
+  for(const title of ['Blank','Demo','Game','Passage']) {
+    const project=stackProject(template(title),classes)
+    const bytes=writeProject(projectDoc(project,classes),classes)
+    const original=readWerk(bytes)
+    assert.ok(original.ops.every(o=>o.code<512))
+    const reopened=openProject(bytes,classes)
+    assert.deepEqual(writeProject(reopened,classes),bytes)
+    if(title==='Demo') {
+      assert.equal(original.names.get('Fin').links[0],'Fin material')
+      assert.equal(original.names.get('Fin material').links[0],'Grain')
+      assert.equal(original.names.get('Revolve').program[0].byte,2)
+    }
+  }
+})
+
+test('older JSON graphs convert to material links, animation instructions and collectible events',()=>{
+  const nodes=[
+    {name:'Mesh',code:129,values:[],inputs:[]},
+    {name:'Texture',code:34,values:[],inputs:[]},
+    {name:'Paint',code:514,values:[0xffffffff,0,2],inputs:['Mesh','Texture']},
+    {name:'Turn',code:513,values:[0,.25,0,.5,1],inputs:['Paint']},
+    {name:'Gem',code:512,values:[1,1,2],inputs:[]},
+    {name:'Pair',code:194,values:[1,1,1,0,0,0,4,0,0,2],inputs:['Gem']},
+    {name:'Start',code:19,values:[0,1.7,0,1,0],inputs:[]}
+  ]
+  const project=stackProject({version:1,nodes},classes)
+  const d=openProject(writeProject(projectDoc(project,classes),classes),classes)
+  assert.ok(d.ops.every(o=>o.code<512))
+  assert.equal(d.names.get('Paint').code,0x96)
+  assert.equal(d.names.get('Paint material').links[0],'Texture')
+  assert.equal(d.names.get('Turn').code,0xc3)
+  const scene=compile(d,d.root),game=createGame(scene,scene.spawns[0])
+  assert.equal(game.zones.length,2)
+  for(const x of [1,5]) {
+    assert.equal(game.ended,'')
+    game.player.set(x,1.7,2)
+    tick(game,scene,new Set(),.04)
+  }
+  assert.equal(game.ended,'Level complete')
 })
 
 test('embedded .k library resolves original loads after saving',()=>{

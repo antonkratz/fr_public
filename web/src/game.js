@@ -92,9 +92,8 @@ export function createGame(scene,spawn,{projectSpeeds=false}={}) {
       (model==='g.robospider'||model==='g.hellbug')
     e.speed=fast&&!projectSpeeds?1:e.item.speed
   }
-  const pickups=scene.items.filter(i=>i.pickup).map(item=>({item,position:new V().setFromMatrixPosition(item.m),taken:false}))
-  const game={player,enemies,pickups,yaw:spawn.yaw*Math.PI*2,pitch:0,vy:0,eye:scene.settings?.f[22]||1.7,
-    health:100,score:0,taken:0,reload:0,hurt:0,flash:0,ended:'',checkpoint:spawn,shots:[],effects:[],sounds:[],
+  const game={player,enemies,yaw:spawn.yaw*Math.PI*2,pitch:0,vy:0,eye:scene.settings?.f[22]||1.7,
+    health:100,score:0,reload:0,hurt:0,flash:0,ended:'',checkpoint:spawn,shots:[],effects:[],sounds:[],
     notice:'',noticeTime:0,selected:0,displaySlot:0,modelTime:0,press:'',held:new Set(),time:0,remainder:0,foot:0,stepTime:0}
   initScripts(scene,game)
   game.health=game.values[0]
@@ -347,9 +346,6 @@ function step(game,scene,keys) {
     game.foot=1-game.foot
     if(game.sounds.length<32) game.sounds.push({id:game.foot,volume:.8})
   }
-  for(const gem of game.pickups) {
-    if(!gem.taken && p.distanceTo(gem.position)<1.65) {gem.taken=true;game.taken++}
-  }
   if(game.press.startsWith('Digit')) {
     const n=Number(game.press.slice(-1))-1
     if(game.values[8+n]) game.selected=n
@@ -371,11 +367,7 @@ function step(game,scene,keys) {
   if(!game.health) {
     if(scene.campaign||scene.spawns.length>1) resume(game)
     else game.ended='Game over'
-  } else if(scene.finish) {
-    const [key,value]=scene.finish.u
-    if(game.switches[key]===value) game.ended='Level complete'
-  } else if(game.pickups.length && game.taken===game.pickups.length) game.ended='All beacons collected'
-  else if(!scene.campaign&&!game.pickups.length && game.enemies.length && game.score===game.enemies.length) game.ended='Sector clear'
+  }
 }
 
 export function tick(game,scene,keys,dt) {

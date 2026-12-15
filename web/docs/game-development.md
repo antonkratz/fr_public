@@ -37,12 +37,13 @@ The project also contains **Portal** #14058 between `sc.ro02` and `sc.ro03`. The
 
 ## 2. Build a reusable section
 
-Return to **New → Passage**. The three pages answer different questions.
+Return to **New → Passage**. The four pages answer different questions.
 
 | Page | What to inspect |
 | --- | --- |
 | **Architecture** | What goes into one hall? |
 | **Level** | Where do the two copies go? Where does the player start and finish? |
+| **Materials** | Which named materials do the meshes use? |
 | **Door** | What blocks the passage and what makes it move? |
 
 Click a block to edit it. Double-click to isolate its output. **Output** restores the level. To make a stack, place each input immediately above its consumer. Drag the lower block’s right edge to span multiple inputs. A blank row separates independent branches. Use **Add operator** to choose a type. Names such as *Deck* are editable labels.
@@ -62,9 +63,9 @@ The hall is centered at the origin. X runs across it, Y points up and Z runs alo
 Each column ends on the same row above **Combine**. To build this page from scratch, choose **New → Blank**, then **+ Page** and name it Architecture. Create these branches side by side.
 
 1. **Walkable** is **MESH / CollCube**, Mode 0. Set Min X and Max X to −4 and 4, Y to 0 and 4, Z to −6 and 6. This describes the interior.
-2. **Deck cube** is **MESH / Cube**. Set Scale X/Y/Z to `8, 0.2, 12` and Translate Y to `-0.1`. The cube extends half its thickness above its center. Its top now meets the bottom of Walkable. Add **MATERIAL / Surface** below it and name it Deck. Choose a tint or supply a [bitmap as the second input](tutorial.md#textures).
-3. **Side cube** has scale `0.2, 4, 12` and translation `-4, 2, 0`. Add Surface, then **SCENE / Multiply** with Count 2 and Translate X 8. This places the second wall at X = 4. The limits of Walkable already stop the player at these walls.
-4. **Ceiling cube** has scale `8, 0.2, 12` and Translate Y 4.1. Add Surface. Leave both ends of the hall open so another section can join it.
+2. **Deck cube** is **MESH / Cube**. Set Scale X/Y/Z to `8, 0.2, 12` and Translate Y to `-0.1`. The cube extends half its thickness above its center. Its top now meets the bottom of Walkable. Add **MESH / MatLink** below it and name it Deck. On a separate page create **Material** and name it Deck material. Set Color 1 RGB or link a [bitmap](tutorial.md#textures) in Texture 1. Select Deck and choose Deck material in the Material menu.
+3. **Side cube** has scale `0.2, 4, 12` and translation `-4, 2, 0`. Add MatLink, then **SCENE / Multiply** with Count 2 and Translate X 8. This places the second wall at X = 4. The limits of Walkable already stop the player at these walls.
+4. **Ceiling cube** has scale `8, 0.2, 12` and Translate Y 4.1. Add MatLink. Leave both ends of the hall open so another section can join it.
 5. **Lamp** is **SCENE / Light**. Set translation to `0, 3, 0`, Amplify 1 and Range 10. A luminous surface can mark a light fixture. Light illuminates the surroundings.
 6. Span all five branches with **SCENE / Add**. Place **Store** immediately below it and name it Hall. A Store defines a reusable result. Preview the Store to inspect the part in isolation. The project output shows its placed copies.
 
@@ -110,15 +111,19 @@ A door has three parts. The **shutter** moves. The **zone** senses the player. A
 
 The boundary between the halls is Z = 6. Two posts leave a three-unit opening in the middle.
 
-1. Build a Cube of size `2.5, 4, 0.4` centered at `-2.75, 2, 6`. Add Surface, then AutoColl Mode 1.
+1. Build a Cube of size `2.5, 4, 0.4` centered at `-2.75, 2, 6`. Add MatLink, then AutoColl Mode 1.
 2. Put **SCENE / Multiply** below AutoColl. Count 2 and Translate X 5.5 place the second post on the opposite side. Both copies block movement.
 3. Add a separate lintel of size `3, 1, 0.4` centered at `0, 3.5, 6`.
 
 ### Make the shutter move
 
-Stack **Cube → Surface → AutoColl → Slide**. Use a cube of size `3, 3, 0.3` centered at `0, 1.5, 6`. Give it an orange tint. Set AutoColl Mode 1. Set **GAME / Slide** to Switch 10, Travel `0, 3, 0`, Seconds 1.
+Stack **Cube → MatLink → AutoColl → SCENE / Transform → Delay**.
 
-The switch starts at zero. When it becomes nonzero, Slide moves the whole input up three units over one second. When it returns to zero, Slide reverses. AutoColl belongs above Slide so that the obstacle moves with the shutter.
+1. Use a cube of size `3, 3, 0.3` centered at `0, 1.5, 6`. Link an orange Material and set AutoColl Mode 1.
+2. On Transform select **Translate Y** under Animation. Click **Add expression**, choose Time, set **Multiply by** to 3 and keep **Linear**. Click **Apply**.
+3. On Delay use Input 0, Switch 10, On-Time 1 and Off-Time 1. The default input flags read a switch and write the resulting envelope into the Time variable.
+
+The Transform above Delay sees a local clock. While the door opens, Time rises from 0 to 1. The expression multiplies that number by 3, so the shutter rises three units. When the switch turns off, Time falls back to 0. Changing On-Time changes the speed. Changing the multiplier changes the distance. Putting AutoColl above Transform makes the obstacle move with the shutter.
 
 ### Tell the door when to open
 
@@ -130,7 +135,7 @@ Create a separate **CollCube**, Mode 2. Scroll down in Parameters after setting 
 | When | Enter | Fire once on crossing into the area. |
 | Action | Enable switch | Write 1 and leave it set. |
 | Condition Switch | 0 | Switch 0 starts enabled. |
-| Output Switch | 10 | Slide reads this number. |
+| Output Switch | 10 | Delay reads this number. |
 
 Try **Use** instead of Enter. Walk into the yellow box and press **E**. For an automatic door that closes behind you, extend the zone through the opening to Z = 10 and use **Inside** with **Set switch**. Set switch continuously writes the active state, including zero when the player leaves. Enable switch latches the door open.
 
@@ -138,9 +143,9 @@ Try **Use** instead of Enter. Walk into the yellow box and press **E**. For an a
 
 The two halls already connect physically. A **Sector** labels a section for rendering. A **Portal** describes a window through which the next section can be seen. One sector may contain several walkable boxes.
 
-On Level add a separate **SCENE / Portal**. Select South and North as Sector A and B. Set X to −1.5 through 1.5, Y to 0 through 3, and Z to 5.8 through 6.2. These are the bounds of the opening. Use Cost 1, Door 1 and Open switch 10.
+On Level add a separate **SCENE / Portal**. Select South and North as Sector A and B. Set X to −1.5 through 1.5, Y to 0 through 3, and Z to 5.8 through 6.2. These are the bounds of the opening. For an always-open passage use Cost 1 and Door 1. For the shutter, add a linear expression to **Door** with Time multiplied by 1. Put a Delay immediately below Portal with the same settings as Door delay. Both animations now follow switch 10.
 
-During play the renderer starts in the sector containing the player. It projects each open portal into the camera view. Through several doorways, the projected openings must overlap. The renderer follows paths whose accumulated cost stays below 256. Door below 0.02 closes a portal. Open switch 0 leaves it independent of switches.
+During play the renderer starts in the sector containing the player. It projects each open portal into the camera view. Through several doorways, the projected openings must overlap. The renderer follows paths whose accumulated cost stays below 256. Door below 0.02 closes a portal.
 
 The web editor shows all sections while editing. During play this optimization applies to static geometry in linked sectors of web projects. Independent objects, moving actors and lights are handled separately. A portal cannot block the player. A closed shutter still needs its solid box.
 
@@ -150,21 +155,25 @@ The web editor shows all sections while editing. During play this optimization a
 
 Add a second **Respawn** at `0, 1.7, 9` with Zone 2. Make a Mode 2 CollCube across the hall from Z = 8 to 10. Choose **Enter → Checkpoint**, Value 2. Checkpoints advance to higher spawn numbers. In a web level with multiple spawns, death returns the player to the active checkpoint.
 
-For the exit, put a green floor pad at Z = 15. The example uses a Cube of size `3, 0.06, 2` centered at `0, 0.03, 15`. Add Surface with Glow 1. Add a **separate** zone at X = −1.5 to 1.5, Y = 0 to 3, Z = 14 to 16. Set **Enter → Enable switch** and Output Switch 11. Add **GAME / Finish** with Switch 11 and Value 1. The game ends when these values match.
+For the exit, put a green floor pad at Z = 15. The example uses a Cube of size `3, 0.06, 2` centered at `0, 0.03, 15`. Link an unlit green Material using MatLink. Add a **separate** zone at X = −1.5 to 1.5, Y = 0 to 3, Z = 14 to 16. Set **Enter → Enable switch** and Output Switch 11. Add **State**. Set Switch 1, Value 4, Condition 0, Cond. Switch 11 and Cond. Value 1. When the zone sets switch 11, State writes 4 to switch 1. This is the level-complete signal used by the player.
 
 For a locked exit, set its Condition Switch to a switch enabled by an earlier objective. Use Inside if the player might already be standing on the pad when the objective completes.
 
 ### Items and opponents
 
+Open **New → Game**. Follow the **Item Event** link on Beacon 1. The event supplies the model that appears at the bottom center of the zone. Several zones share the same model. Each zone has its own position, collection state and output switch.
+
+To create one, put **Event** below a mesh or transformed scene and name it. Set a separate **CollCube** to Mode 2. Select the named Event in **Item Event**. **Collect Event** optionally references a second Event to play when the item is taken. Its duration controls how long the effect appears. The **When** field determines whether and when the item returns.
+
 | Goal | Recipe |
 | --- | --- |
-| Collect every beacon | Place **Pickup** operators at reachable positions, or repeat one with Multiply. Without Finish, collecting them all wins. |
-| Restore health | Make a Mode 2 zone. Use **Collect 30s → Add value**, Value 25, Output Switch 0. For this action the output number selects a value slot. Slot 0 is health, 1 is armor. Stack a small model above the zone to display it at the bottom center and hide it during cooldown. |
-| Add an opponent | Stack **Sphere → Surface → Monster**. Set Pos X/Y/Z inside the room, Speed 2, Notice-Radius 12 and Life 40. **New → Game** contains a working example named Hunter. |
+| Collect every beacon | Use Collect once → Enable switch on four zones with outputs 16–19. Put State (Switch 1, Value 4, Condition 0, Cond. Switch 0, Cond. Value 1) above four successive **If** blocks. Each checks one switch for Value 1. State runs only when every test passes. |
+| Restore health | Make a Mode 2 zone. Use **Collect 30s → Add value**, Value 25, Output Switch 0. For this action the output number selects a value slot. Slot 0 is health, 1 is armor. Select an Item Event to display it at the bottom center and hide it during cooldown. |
+| Add an opponent | Stack **Sphere → MatLink → Monster**. Set Pos X/Y/Z inside the room, Speed 2, Notice-Radius 12 and Life 40. **New → Game** contains a working example named Hunter. |
 | Start an encounter | Set Monster’s Spawn Switch to 12. Add an Enter zone that enables switch 12. A second trigger can use the same switch. |
 | Open a door after an encounter | Set Kill Switch to 13 on each opponent. Each defeat increments it. Use **SetIf** with Switch 13, Value equal to the number of opponents, Compare 4 and Output Switch 10. Remove the old Approach trigger so the comparison controls the door. |
 
-**Finish** takes precedence over the automatic beacon and enemy objectives. Without Finish or beacons, defeating every opponent in a web game clears the sector.
+The victory condition is part of the graph. Change the conditions feeding State to require a specific encounter, an exit pad or a combination of objectives.
 
 ### Keep track of the logic
 
@@ -176,19 +185,19 @@ Write a short list of switch numbers for each level. Passage uses 10 for the shu
 | **State** | Writes Value to Switch when Cond. Switch matches Cond. Value. Condition 0 requires no key. |
 | **SetIf** | Compares a switch to a value. Compare 4 writes the equality result to Output Switch. Compare 36 tests greater than or equal. |
 | **MonsterFlags** | Overrides the first incoming Monster’s Kill Switch, Spawn Switch and flags. |
-| **Slide** | Moves geometry and its obstacle with a switch. Useful for shutters and moving platforms. |
-| **Animate** | Gives decorative geometry continuous spin and bounce. Use Slide for a switch-controlled obstacle. |
+| **Delay** | Converts a switch into a rising and falling animation variable. |
+| **Transform** | Writes scale, rotation and position from static values or animated expressions. |
 
 ## 7. Test and share
 
 1. Test each spawn from **Output**. Look back through the doorway as well as forward. A later spawn starts a fresh game, so an earlier trigger may still be off.
 2. Turn on **Volumes**. Walk around the edges of posts, across every seam and through the door as it opens. Check that a zone can be reached before its obstacle blocks movement.
-3. Change a shared material and verify both copies. **Save** downloads the JSON, including its pages and links. **Open** reloads it. Use the web JSON format for these authoring features.
+3. Change a shared material and verify both copies. **Save** downloads a `.k` document, including its pages and links. **Open** reloads it.
 4. To build a standalone player, run the following from the repository root, substituting your saved path.
 
 ```sh
 cd web
-npm run build -- ~/Downloads/Passage.json --player
+npm run build -- ~/Downloads/Passage.k --player
 ```
 
 Copy `web/dist/player.html` before the next build replaces it. The builder embeds the project and runtime. The original Windows executable format and arbitrary authored animation scripts are outside this editor’s export capabilities.

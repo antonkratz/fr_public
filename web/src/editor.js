@@ -2,7 +2,7 @@ import {operatorPage} from './page.js'
 import {readWerk,changeWerk} from './werk.js'
 import {compile} from './geometry.js'
 import {viewport} from './view.js'
-import {projectDoc,template,defaults,extendClasses,isFloat,stackProject,fromStore} from './projects.js'
+import {projectDoc,openProject,writeProject,expression,template,defaults,isFloat,stackProject,fromStore} from './projects.js'
 
 const $ = id=>document.getElementById(id)
 function element(tag,text,parent,click) {
@@ -76,7 +76,7 @@ function frame({game,playing,clock,triangles,cpu,intro}) {
     playing?'WASD move · Mouse or arrows look · Click or F fire · E use · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
   $('hud').hidden=!playing
   if(playing) $('hud').textContent=game.ended?game.ended+' · R to restart':
-    'HP '+game.health+'   /   Kills '+game.score+(game.pickups.length?'   /   Beacons '+game.taken+' of '+game.pickups.length:'')+
+    'HP '+game.health+'   /   Kills '+game.score+
     (result.campaign&&result.settings?'   /   Checkpoint '+game.checkpoint.zone+'   /   Slot '+(game.selected+1)+'   /   Ammo '+(game.selected?game.values[4+(game.selected>>1)]:'∞'):'')+
     (game.noticeTime?'   /   '+game.notice:'')
   $('time').value=clock%60
@@ -98,11 +98,11 @@ function render(op=output) {
     $('spawn').hidden=!next.spawns.length
     $('spawn').replaceChildren()
     next.spawns.forEach((s,i)=>option($('spawn'),'Spawn '+String(s.zone).padStart(2,'0'),i))
-    $('timebar').hidden=!next.items.some(i=>i.motion)
+    $('timebar').hidden=![...next.used].some(o=>o.animations)
     $('play').disabled=!!preview
     $('intro').hidden=!view.hasIntro
     $('report').textContent='Compatibility · '+next.skipped.size+' skipped'
-    if(!preview && !next.rooms.length && !next.solids.length && !next.portals.length && !next.items.some(i=>i.geo||i.enemy||i.motion||i.pickup||i.control||i.visual||i.emitter)) {
+    if(!preview && !next.rooms.length && !next.solids.length && !next.portals.length && !next.items.some(i=>i.geo||i.enemy||i.control||i.visual||i.emitter)) {
       $('message').textContent=doc.ops.length?'No visible geometry in this output':'Use Add operator to start'
       $('message').hidden=false
     }
@@ -127,6 +127,65 @@ function list() {
   }
   if(!box.childElementCount) element('p','No matches',box)
 }
+function animationPanel(panel,op) {
+  element('h4','Animation',panel)
+  const sources=['Time','Velocity','Modulation','Select']
+  const waves=['Linear','Sin','Cos','Pulse','Ramp']
+  const parameters=info(op).labels.map(s=>s.replace(/^\*\d*/,''))
+  const outputs=op.program.filter(a=>a.byte===0x91)
+  function choose(title,labels,value,parent) {
+    const select=element('select',undefined,element('label',title,parent))
+    select.setAttribute('aria-label',title)
+    labels.forEach((s,i)=>{if(s) option(select,s,i)})
+    select.value=value
+    return select
+  }
+  function number(title,value,parent) {
+    const input=element('input',undefined,element('label',title,parent))
+    input.type='number'
+    input.step='any'
+    input.value=value
+    return input
+  }
+  for(const output of outputs) {
+    const column=op.program.filter(a=>a.x===output.x)
+    const constants=column.filter(a=>a.byte===24)
+    const wave=column.find(a=>a.byte>=18&&a.byte<=21)
+    const box=element('fieldset',undefined,panel)
+    element('legend',parameters[output.param],box)
+    const source=choose('Variable',sources,column[0].param,box)
+    const rate=number('Multiply by',constants[0].value[0],box)
+    const func=choose('Function',waves,wave?wave.byte-17:0,box)
+    const amplitude=number('Amplitude',constants[1]?.value[0]??1,box)
+    amplitude.parentElement.hidden=!wave
+    func.onchange=()=>{amplitude.parentElement.hidden=func.value==='0'}
+    function update(remove) {
+      if(!remove&&(!Number.isFinite(rate.valueAsNumber)||!Number.isFinite(amplitude.valueAsNumber))) return
+      edit(p=>{
+        const node=p.nodes[op.id]
+        node.program=node.program.filter(a=>a.x!==output.x)
+        if(!remove) node.program.push(...expression(output.param,rate.valueAsNumber,
+          +func.value?amplitude.valueAsNumber:undefined,+source.value,17+(+func.value)))
+      })
+    }
+    const buttons=row(box)
+    element('button','Apply',buttons,()=>update(false))
+    element('button','Remove',buttons,()=>update(true))
+  }
+  const free=parameters.map((name,i)=>{
+    if(op.code===0xcd&&i!==7 || outputs.some(a=>a.param===i)) return ''
+    return name
+  })
+  if(free.some(Boolean)) {
+    const target=choose('Parameter',free,free.findIndex(Boolean),panel)
+    element('button','Add expression',row(panel),()=>edit(p=>{
+      const node=p.nodes[op.id]
+      node.program??=[]
+      node.program.push(...expression(+target.value,1))
+    }))
+  }
+}
+
 function select(op,navigate=false) {
   selected=op
   if(op) $('page').value=op.page.id
@@ -153,6 +212,7 @@ function select(op,navigate=false) {
       p.nodes[op.id].name=value
       for(const n of p.nodes) {
         if(n.local===op.name) n.local=value
+        if(n.links) n.links=n.links.map(s=>s===op.name?value:s)
         if(n.sectors) n.sectors=n.sectors.map(s=>s===op.name?value:s)
       }
     })
@@ -165,7 +225,9 @@ function select(op,navigate=false) {
       picker.onchange=()=>edit(p=>assign(p.nodes[op.id],picker.value))
     }
     if(op.code===1) {
-      reference('Store',doc.ops.filter(o=>o.code===2),op.local,(n,value)=>{n.local=value})
+      reference('Store',doc.ops.filter(o=>o!==op),op.local,(n,value)=>{n.local=value;delete n.store})
+      if(doc.library) reference('Library',Array.from(doc.library.names.values()),op.store?.name,
+        (n,value)=>{n.store=value;delete n.local})
     }
     if(op.code===0xcd) {
       const sectors=doc.ops.filter(o=>o.code===0xcb)
@@ -175,25 +237,32 @@ function select(op,navigate=false) {
           n.sectors[i]=value
         })
       }
-      const gate=element('input',undefined,element('label','Open switch',panel))
-      gate.type='number'
-      gate.value=op.gate
-      gate.onchange=()=>edit(p=>{p.nodes[op.id].gate=gate.valueAsNumber&255})
     }
-    if(op.store) {
-      element('h4','Imported store',panel)
-      const picker=element('select',undefined,row(panel))
-      for(const name of [...doc.library.names.keys()].sort()) option(picker,name,name)
-      picker.value=op.store.name
-      picker.onchange=()=>edit(p=>{p.nodes[op.id].store=picker.value})
+    function link(title,index,targets) {
+      reference(title,targets,op.links[index],(node,value)=>{
+        node.links??=[]
+        node.links[index]=value
+      })
     }
+    if(op.code===0x96) link('Material',0,doc.ops.filter(o=>o.code===0xd0))
+    if(op.code===0xd0) {
+      const textures=doc.ops.filter(isBitmap)
+      for(const [i,title] of ['Texture 1','Texture 2','Texture 3','Texture 4','Bump Texture'].entries())
+        link(title,i,textures)
+    }
+    if(op.code===0x9c && (op.u[6]&3)===2) {
+      const events=doc.ops.filter(o=>o.code===6)
+      link('Item Event',0,events)
+      link('Collect Event',1,events)
+    }
+    if(op.code===0xc3||op.code===0xcd) animationPanel(panel,op)
     if(op.code===0x31) {
       const field=element('input',undefined,row(panel))
       field.value=op.text[0]
       field.setAttribute('aria-label','Text')
       field.onchange=()=>edit(p=>{p.nodes[op.id].text=field.value})
     }
-    for(const input of op.inputs) element('button',label(input),row(panel),()=>select(input,true))
+    for(const input of inputs(op)) element('button',label(input),row(panel),()=>select(input,true))
   } else {
     if(doc.names.get(op.name)===op) {
       const button=element('button','Use in new project',row(panel),()=>{
@@ -208,7 +277,7 @@ function select(op,navigate=false) {
   }
   if(op.u.length) element('h4','Parameters',panel)
   for(let i=0;i<op.u.length;i++) {
-    const type=meta.types[i]
+    const type=op.code===0xd0&&[52,53].includes(i)?'c':meta.types[i]
     if(type==='-') continue
     if(model&&op.code===0x9c&&i===10&&(op.u[6]&3)===2) {
       const triggers=['Never','Enter','Leave','Collect once','Collect 10s','Collect 30s','Collect 60s','Collect 300s','Use','Hit','Always','Inside','Hit or enter']
@@ -224,7 +293,8 @@ function select(op,navigate=false) {
       continue
     }
     const boundsLabel=(op.code===0x9c||op.code===0xcd)&&i<6?['Min X','Max X','Min Y','Max Y','Min Z','Max Z'][i]:null
-    const caption=(boundsLabel||meta.labels[i]||'Word '+i).replace(/^\*\d*/,'').replace('Posision','Position')
+    const materialLabel=op.code===0xd0&&i>=28&&i<=31?'Color '+(i-27)+' RGB':null
+    const caption=(boundsLabel||materialLabel||meta.labels[i]||'Word '+i).replace(/^\*\d*/,'').replace('Posision','Position')
     const line=element('label',caption,panel)
     const field=element('input',undefined,line)
     const float=isFloat(type)
@@ -264,14 +334,14 @@ function install(next,id,store,keep=false) {
   $('newPage').hidden=!next.custom
   const preview=keep&&root!==output&&next.ops.length>=doc.ops.length?root?.id:null
   doc=next
-  output=doc.root||doc.names.get(store)||doc.names.get('101')||doc.names.values().next().value||doc.ops.at(-1)
+  output=doc.names.get(store)||doc.root||doc.names.get('101')||doc.names.values().next().value||doc.ops.at(-1)
   if(!output) throw Error('Empty .k document')
   $('page').replaceChildren()
   for(const p of doc.pages) option($('page'),'  '.repeat(Math.min(12,p.level))+p.name,p.id)
   $('page').value=page
   for(const opt of [...$('add').options].slice(1)) {
     const code=+opt.value
-    opt.hidden=opt.disabled=doc.custom?code===515&&!doc.library:[1,2,203,205].includes(code)||!classes[code].conv
+    opt.hidden=opt.disabled=!doc.custom&&([1,2,203,205].includes(code)||!classes[code].conv)
   }
   $('music').hidden=!music || doc.music!=='kkrieger6.v2m'
   if($('music').hidden) {music?.pause();$('music').classList.remove('active')}
@@ -282,9 +352,9 @@ function install(next,id,store,keep=false) {
   render(doc.ops[preview]||output)
 }
 function load(name,data,store) {
-  const next=/\.k$/i.test(name)?readWerk(data):projectDoc(stackProject(data instanceof ArrayBuffer?JSON.parse(new TextDecoder().decode(data)):data,classes),classes)
-  fileName=name
-  $('filename').textContent=name
+  const next=/\.k$/i.test(name)?openProject(data,classes):projectDoc(stackProject(data instanceof ArrayBuffer?JSON.parse(new TextDecoder().decode(data)):data,classes),classes)
+  fileName=next.custom&&!next.library?name.replace(/\.json$/i,'.k'):name
+  $('filename').textContent=fileName
   history.length=0
   changed=false
   $('undo').disabled=true
@@ -337,6 +407,7 @@ function change(ps,copy,remove=new Set()) {
       else Object.assign(n,{x,y,width,bypass})
     }
     p.nodes=p.nodes.filter((n,i)=>!remove.has(doc.ops[i])&&!remove.has(doc.names.get(n.local)))
+    for(const n of p.nodes) if(n.links) n.links=n.links.map(s=>remove.has(doc.names.get(s))?'':s)
     for(const n of p.nodes) if(n.sectors) n.sectors=n.sectors.map(s=>remove.has(doc.names.get(s))?'':s)
   },id)
   else {
@@ -346,11 +417,11 @@ function change(ps,copy,remove=new Set()) {
   return ids
 }
 function add(code,placement) {
-  const id=doc.ops.length,store=code===515?doc.library.names.keys().next().value:undefined
-  const node={...placement,page:+$('page').value,name:unique(doc.ops,classes[code].name),code,inputs:[],store,values:[...defaults.get(code)]}
+  const id=doc.ops.length
+  const node={...placement,page:+$('page').value,name:unique(doc.ops,classes[code].name),code,inputs:[],values:[...defaults.get(code)]}
   if(doc.custom) edit(p=>p.nodes.push(node),id)
   else {
-    const {u}=projectDoc({version:1,nodes:[node]},classes).ops[0]
+    const {u}=projectDoc({version:1,nodes:[{...node,page:0}]},classes).ops[0]
     binary([],new Set(),[{...placement,page:doc.pages[+$('page').value],code,conv:classes[code].conv,u}],id)
   }
   if(selected?.id===id) grid.draw(selected.page,selected,true)
@@ -384,8 +455,16 @@ $('file').onchange=async()=>{
 }
 $('save').onclick=()=>{
   const a=document.createElement('a')
-  a.href=URL.createObjectURL(new Blob([doc.custom?JSON.stringify(doc.custom,null,2):doc.buffer]))
-  a.download=fileName
+  let bytes=doc.buffer
+  try {
+    if(doc.custom) bytes=doc.library?JSON.stringify(doc.custom,null,2):writeProject(doc,classes)
+  } catch(e) {
+    if(!(e instanceof RangeError)) {error(e);return}
+    bytes=JSON.stringify(doc.custom,null,2)
+    error(Error('Saved JSON to preserve characters outside the .k character set.'))
+  }
+  a.href=URL.createObjectURL(new Blob([bytes]))
+  a.download=typeof bytes==='string'?fileName.replace(/\.k$/i,'.json'):fileName
   a.click()
   setTimeout(()=>URL.revokeObjectURL(a.href),1000)
   changed=false
@@ -417,7 +496,7 @@ try {
     }
   }
   classes=await fetchData('classes.json')
-  extendClasses(classes)
+
   option($('add'),'＋ Add operator','')
   for(const code of defaults.keys()) option($('add'),classes[code].name+' · '+classes[code].group,code)
   view=viewport(document.querySelector('canvas'),frame)

@@ -18,7 +18,7 @@ const place = m => new V().setFromMatrixPosition(m)
 const tau = Math.PI*2
 
 function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
-  const stores=(doc.library||doc).names
+  const stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
   const size=128
   const read = bitmapReader(doc,size,report)
   const cache = new Map()
@@ -35,19 +35,17 @@ function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
   }
   return key=>{
     if(cache.has(key)) return cache.get(key)
-    const custom = typeof key==='object'
-    let op = custom?key:stores.get(key)
-    for(let i=0;i<20 && op && op.code!==0xd0 && !custom;i++)
-      op = op.code===1?stores.get(op.links[0]):op.inputs[0]
-    const tex = custom?(op.inputs[1] && {data:read(op.inputs[1]),width:size,repeat:op.f[2]}):
-      op?.code===0xd0&&materialMap(op,stores,read,size)
+    let op=stores.get(key)
+    for(let i=0;i<20 && op && op.code!==0xd0;i++)
+      op = op.code===1?op.store||stores.get(op.links[0]):op.inputs[0]
+    const tex=op?.code===0xd0&&materialMap(op,stores,read,size)
     // The title's letter planes use separate distorted glyphs as cutout masks.
-    const letter=!custom&&tex&&tex.width===size&&op.links[0]?.match(/^[rt]\.kkrieger\.([krieg]2?)(?:back01)?$/)
+    const letter=tex&&tex.width===size&&op.links[0]?.match(/^[rt]\.kkrieger\.([krieg]2?)(?:back01)?$/)
     const glyph=letter&&stores.get('r.kkrieger.'+letter[1])
-    const werk=legacy&&!custom&&op?.code===0xd0&&!glyph
-    const flags=werk?op.u[48]:0
-    const glow = custom?op.f[1]:(!werk&&key?.includes('glow')?1.5:0)
-    const color = new T.Color(custom?op.u[0]&0xffffff:glow?0xffbb79:tex?0xffffff:0x87909c)
+    const werk=legacy&&op?.code===0xd0&&!glyph
+    const flags=op?.u[48]||0
+    const glow = !werk&&key?.includes('glow')?1.5:0
+    const color = new T.Color(glow?0xffbb79:tex?0xffffff:0x87909c)
     const mat = new T.MeshPhongMaterial({color,side:T.DoubleSide,shininess:24,specular:0x262320,
       emissive:color,emissiveIntensity:glow})
     if(tex) {
@@ -63,13 +61,23 @@ function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
         mat.emissiveIntensity=1.25
       }
       mat.map=texture(tex.data,tex.width,tex.repeat,werk?T.NoColorSpace:T.SRGBColorSpace)
-      const normal=!custom&&stores.get(op.links[4])
+      const normal=stores.get(op.links[4])
       if(normal) {
         const scale=werk&&(op.u[56]&0x3000)===0x1000?op.f[60]:1
         mat.normalMap=texture(read(normal),size,scale,T.NoColorSpace)
         mat.normalScale.set(.65,.65)
       }
       if(glow||glyph) mat.emissiveMap=mat.map
+    }
+    if(!legacy && op?.code===0xd0) {
+      if(flags&2) {
+        mat.color.setHex(op.u[52]&0xffffff)
+        mat.shininess=op.f[51]||32
+      } else {
+        const unlit=new T.MeshBasicMaterial({map:mat.map,side:mat.side})
+        cache.set(key,unlit)
+        return unlit
+      }
     }
     if(werk) {
       const lit=!!(flags&2)&&!(flags&0x8000)
@@ -131,8 +139,9 @@ export function visibleSectors(level,game,camera) {
   const visited=new Map()
   const openings=[]
   for(const portal of level.portals) {
-    const {box,gate}=portal
-    if(gate&&!game.switches[gate] || !frustum.intersectsBox(box)) continue
+    const {box}=portal
+    if(!frustum.intersectsBox(box)) continue
+    if(portal.item.portal.animations && game.nodes.find(n=>n.item===portal.item)?.aperture<.02) continue
     const rect=new T.Box2()
     for(let i=0;i<8;i++) {
       const p=new V(i&1?box.max.x:box.min.x,i&2?box.max.y:box.min.y,i&4?box.max.z:box.min.z)
@@ -185,7 +194,7 @@ export function viewport(canvas,onFrame) {
   const camera = new T.PerspectiveCamera(70,1,.045,2000)
   const orbit = new OrbitControls(camera,canvas)
   const keys = new Set()
-  let scene, world, level, game, lights, pool, motions, actors, pickups, torch, rim
+  let scene, world, level, game, lights, pool, actors, torch, rim
   let sectorGroups,showVolumes=false
   const overlay=document.createElement('canvas')
   overlay.style.cssText='position:absolute;inset:0;pointer-events:none;display:none'
@@ -294,7 +303,7 @@ export function viewport(canvas,onFrame) {
     world=new T.Group()
     world.scale.z=-1
     scene.add(world)
-    motions=[]; actors=[]; pickups=[]; lights=[]; pool=[]
+    actors=[]; lights=[]; pool=[]
     bitmap=!!preview
     shadows=gl&&legacy?shadowRenderer(renderer):null
     lamps=gl&&legacy?lampPositions(level.items,doc.names):null
@@ -345,19 +354,7 @@ export function viewport(canvas,onFrame) {
           actors.push({obj,groups})
           world.add(obj)
         }
-        if(item.motion) {
-          const parent=new T.Group(), obj=batches(item.motion,material)
-          parent.applyMatrix4(item.m)
-          parent.add(obj)
-          world.add(parent)
-          motions.push({item,obj})
-        }
-        if(item.pickup) {
-          const obj=new T.Mesh(new T.OctahedronGeometry(.54),new T.MeshPhongMaterial({color:0x88ffff,emissive:0x009fba,flatShading:true}))
-          obj.applyMatrix4(item.m)
-          pickups.push(obj)
-          world.add(obj)
-        }
+
       }
     }
     for(let i=0;i<Math.min(legacy?4:software?3:5,lights.length);i++) {
@@ -465,7 +462,7 @@ export function viewport(canvas,onFrame) {
     last=time
     overlay.style.display=showVolumes&&!intro&&!bitmap?'block':'none'
     if(intro) return drawIntro(time)
-    if(!scene || (!dirty && !playing && (paused || !(motions.length+pickups.length+stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
+    if(!scene || (!dirty && !playing && (paused || !(stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
     dirty=false
     if(!paused) clock+=dt
     if(playing) {
@@ -505,10 +502,6 @@ export function viewport(canvas,onFrame) {
       }
     }
     drawEffects(game,playing,dt,camera)
-    for(const {item,obj} of motions) {
-      obj.rotation.set(...item.spin.clone().multiplyScalar(tau*clock).toArray(),'ZYX')
-      obj.position.y=item.bounce*Math.sin(clock*tau*item.rate)
-    }
     actors.forEach(({obj,groups},i)=>{
       const e=game.enemies[i]
       obj.visible=e.life>0 && e.state!=='idle' && (!playing ||
@@ -518,11 +511,6 @@ export function viewport(canvas,onFrame) {
       obj.rotation.y=e.yaw
       pose(e.body,level,game,dt,e)
       sync(e.body,groups)
-    })
-    pickups.forEach((obj,i)=>{
-      obj.visible=!game.pickups[i].taken
-      obj.rotation.y=clock*2
-      obj.position.y=game.pickups[i].position.y+.18*Math.sin(clock*3)
     })
     const eye=camera.position
     camera.far=playing?85:2000

@@ -145,14 +145,6 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
         }
         break
       }
-      case 516: {
-        const target=game.switches[u[0]]?1:0
-        const step=f[4]>0?dt/f[4]:1
-        node.phase+=Math.max(-step,Math.min(step,target-node.phase))
-        const offset=new V().fromArray(f,1).multiplyScalar(node.phase)
-        m.multiply(new M().makeTranslation(offset.x,offset.y,offset.z))
-        break
-      }
       case 0xcd: node.aperture=f[7]; break
     }
   }
@@ -197,7 +189,7 @@ export function updateScripts(scene,game,dt) {
     rec.disabled=!parent.visible
     const previous=box.max.y
     box.copy(item.box).applyMatrix4(new M().multiplyMatrices(parent.m,item.m))
-    if(rec.ready && (item.physics||parent.item.control?.code===516) && Math.abs(game.player.y-game.eye-previous)<.04 &&
+    if(rec.ready && (item.physics||parent.item.delay) && Math.abs(game.player.y-game.eye-previous)<.04 &&
       game.player.x>=box.min.x && game.player.x<=box.max.x &&
       game.player.z>=box.min.z && game.player.z<=box.max.z)
       game.player.y+=box.max.y-previous
@@ -228,6 +220,7 @@ export function runZones(game,scene,dt) {
     }
     if(action===4) sw[output]=+active
     if(!active) continue
+    if(z.item.collect) game.effects.push({...z.item.collect,age:0,position:zoneOrigin(b,new V())})
     switch(action) {
       case 1: sw[output]=1; break
       case 2: sw[output]=0; break

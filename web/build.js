@@ -2,9 +2,8 @@ import {readFileSync,writeFileSync,copyFileSync,mkdirSync,cpSync,statSync,unlink
 import {createServer} from 'node:http'
 import {extname,resolve,basename} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {readWerk} from './src/werk.js'
 import {compile} from './src/geometry.js'
-import {extendClasses,projectDoc} from './src/projects.js'
+import {projectDoc,openProject} from './src/projects.js'
 import {soundtrack} from './music.js'
 import {standalone} from './standalone.js'
 
@@ -53,14 +52,13 @@ for(const old of ['project.json','project.k','music.ogg','effects.pcm']) {
 }
 let selected = root, doc
 if (binary) {
-  doc = readWerk(Uint8Array.from(bytes).buffer)
-  selected ??= doc.names.has('101')?'101':doc.names.keys().next().value
-  const op = doc.names.get(selected)
+  doc = openProject(Uint8Array.from(bytes).buffer,classes)
+  if(!doc.custom) selected ??= doc.names.has('101')?'101':doc.names.keys().next().value
+  const op = selected?doc.names.get(selected):doc.root
   if (!op) throw Error('Unknown store '+selected)
   const scene = compile(doc,op)
-  console.log(name,doc.pages.length,'pages,',doc.ops.length,'operators. Store',selected,scene.items.length,'parts,',scene.spawns.length,'spawn points.')
+  console.log(name,doc.pages.length,'pages,',doc.ops.length,'operators. Output',selected||'Composition',scene.items.length,'parts,',scene.spawns.length,'spawn points.')
 } else {
-  extendClasses(classes)
   doc=projectDoc(JSON.parse(bytes),classes)
   compile(doc,doc.root)
 }
