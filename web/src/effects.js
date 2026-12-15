@@ -75,7 +75,12 @@ export function effects(world,level,instance,makeGroups,sync) {
     const {model,nodes,groups}=batch.models[i]
     model.visible=true
     model.position.copy(position)
-    if(rotation) model.rotation.copy(rotation)
+    if(rotation) {
+      model.rotation.copy(rotation)
+      // Frame the first-person model in camera space, including its attached effects.
+      model.translateZ(-.085)
+      model.translateY(-.012)
+    }
     model.updateMatrix()
     const vars=[Array(4).fill(age/(duration||1)),Array(4).fill(velocity),Array(4).fill(modulation),
       [0,0,0,0],[1,1,1,0],[0,0,0,0],[0,0,0,0]]
