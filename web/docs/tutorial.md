@@ -140,6 +140,8 @@ The slider displays a 60-second window and wraps its readout. It samples motion 
 <a id="game"></a>
 ## 6. Build a collection game
 
+For connected rooms, doors, triggers and checkpoints, see the [game development guide](game-development.md).
+
 Open [Beacon.json](examples/Beacon.json). Click **Play** and collect the three floating beacons. Use **WASD** to move, the arrow keys or captured mouse to look, **Space** to jump and **Left Shift** to run. **R** restarts. **Stop** or **Escape** returns to editing.
 
 ![Beacon example with the spawn, room, visible floor, pillars, perimeter, collectibles and overhead light arranged as independent stacks](images/Collectibles.png)

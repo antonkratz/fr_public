@@ -89,7 +89,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
     return data
   }
   function render({code,u,f,links,inputs,store,text}) {
-    if (code===1) return read((doc.library||doc).names.get(links[0]))
+    if (code===1) return read(inputs[0]||(doc.library||doc).names.get(links[0]))
     if (code===515) return read(store)
     const a = read(inputs[0])
     if ([2,3,0x25].includes(code)) return a

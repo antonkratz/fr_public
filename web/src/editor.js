@@ -44,7 +44,7 @@ $('music').onclick=async()=>{
 }
 const info = op=>classes[op.code]||{group:'OTHER',name:'0x'+op.code.toString(16),types:'',labels:[]}
 const label = op=>op.name||op.links?.[0]||info(op).name
-const inputs = op=>[...op.inputs,...(op.links||[]).map(n=>(doc.library||doc).names.get(n)).filter(Boolean)]
+const inputs = op=>[...op.inputs,...(op.links||[]).map(n=>doc.names.get(n)).filter(Boolean)]
 const isBitmap = op=>bitmapSource(op.store||op)
 function bitmapSource(op) {
   for(let i=0;i<32 && op && [1,2,3].includes(op.code);i++) op=inputs(op)[0]
@@ -102,7 +102,7 @@ function render(op=output) {
     $('play').disabled=!!preview
     $('intro').hidden=!view.hasIntro
     $('report').textContent='Compatibility · '+next.skipped.size+' skipped'
-    if(!preview && !next.items.some(i=>i.geo||i.enemy||i.motion||i.pickup||i.control||i.visual||i.emitter)) {
+    if(!preview && !next.rooms.length && !next.solids.length && !next.portals.length && !next.items.some(i=>i.geo||i.enemy||i.motion||i.pickup||i.control||i.visual||i.emitter)) {
       $('message').textContent=doc.ops.length?'No visible geometry in this output':'Use Add operator to start'
       $('message').hidden=false
     }
@@ -151,8 +151,35 @@ function select(op,navigate=false) {
     field.onchange=()=>edit(p=>{
       const value=field.value.trim()
       p.nodes[op.id].name=value
-      for(const n of p.nodes) if(n.local===op.name) n.local=value
+      for(const n of p.nodes) {
+        if(n.local===op.name) n.local=value
+        if(n.sectors) n.sectors=n.sectors.map(s=>s===op.name?value:s)
+      }
     })
+    function reference(title,targets,current,assign) {
+      const picker=element('select',undefined,element('label',title,panel))
+      picker.setAttribute('aria-label',title)
+      option(picker,'—','')
+      for(const target of targets) option(picker,target.page.name+' / '+target.name,target.name)
+      picker.value=current||''
+      picker.onchange=()=>edit(p=>assign(p.nodes[op.id],picker.value))
+    }
+    if(op.code===1) {
+      reference('Store',doc.ops.filter(o=>o.code===2),op.local,(n,value)=>{n.local=value})
+    }
+    if(op.code===0xcd) {
+      const sectors=doc.ops.filter(o=>o.code===0xcb)
+      for(const [i,title] of ['Sector A','Sector B'].entries()) {
+        reference(title,sectors,op.links[i],(n,value)=>{
+          n.sectors??=['','']
+          n.sectors[i]=value
+        })
+      }
+      const gate=element('input',undefined,element('label','Open switch',panel))
+      gate.type='number'
+      gate.value=op.gate
+      gate.onchange=()=>edit(p=>{p.nodes[op.id].gate=gate.valueAsNumber&255})
+    }
     if(op.store) {
       element('h4','Imported store',panel)
       const picker=element('select',undefined,row(panel))
@@ -183,7 +210,21 @@ function select(op,navigate=false) {
   for(let i=0;i<op.u.length;i++) {
     const type=meta.types[i]
     if(type==='-') continue
-    const caption=(meta.labels[i]||'Word '+i).replace(/^\*\d*/,'').replace('Posision','Position')
+    if(model&&op.code===0x9c&&i===10&&(op.u[6]&3)===2) {
+      const triggers=['Never','Enter','Leave','Collect once','Collect 10s','Collect 30s','Collect 60s','Collect 300s','Use','Hit','Always','Inside','Hit or enter']
+      const actions=['None','Enable switch','Disable switch','Toggle switch','Set switch','Set value','Max value','Min value','Add value','Subtract value','Jump pad','Checkpoint']
+      for(const [title,choices,shift] of [['When',triggers,4],['Action',actions,0]]) {
+        const picker=element('select',undefined,element('label',title,panel))
+        choices.forEach((label,j)=>option(picker,label,j))
+        picker.value=(op.u[i]>>shift)&15
+        picker.onchange=()=>edit(p=>{
+          p.nodes[op.id].values[i]=(op.u[i]&~(15<<shift))|(+picker.value<<shift)
+        })
+      }
+      continue
+    }
+    const boundsLabel=(op.code===0x9c||op.code===0xcd)&&i<6?['Min X','Max X','Min Y','Max Y','Min Z','Max Z'][i]:null
+    const caption=(boundsLabel||meta.labels[i]||'Word '+i).replace(/^\*\d*/,'').replace('Posision','Position')
     const line=element('label',caption,panel)
     const field=element('input',undefined,line)
     const float=isFloat(type)
@@ -219,7 +260,8 @@ function edit(fn,id=selected?.id) {
   } catch(e) {select(selected);error(e)}
 }
 function install(next,id,store,keep=false) {
-  const page=keep?+$('page').value:0
+  const page=keep?Math.min(+$('page').value,next.pages.length-1):0
+  $('newPage').hidden=!next.custom
   const preview=keep&&root!==output&&next.ops.length>=doc.ops.length?root?.id:null
   doc=next
   output=doc.root||doc.names.get(store)||doc.names.get('101')||doc.names.values().next().value||doc.ops.at(-1)
@@ -229,7 +271,7 @@ function install(next,id,store,keep=false) {
   $('page').value=page
   for(const opt of [...$('add').options].slice(1)) {
     const code=+opt.value
-    opt.hidden=opt.disabled=doc.custom?code===515&&!doc.library:!classes[code].conv
+    opt.hidden=opt.disabled=doc.custom?code===515&&!doc.library:[1,2,203,205].includes(code)||!classes[code].conv
   }
   $('music').hidden=!music || doc.music!=='kkrieger6.v2m'
   if($('music').hidden) {music?.pause();$('music').classList.remove('active')}
@@ -253,12 +295,24 @@ function intro() {view.startIntro(result.spawns[+$('spawn').value])}
 $('intro').onclick=intro
 $('play').onclick=()=>view.playing?view.stop():play()
 $('spawn').onchange=()=>view.playing?play():view.reset(result.spawns[+$('spawn').value])
+$('volumes').onclick=()=>view.volumes($('volumes').classList.toggle('active'))
 $('wire').onclick=()=>view.wire($('wire').classList.toggle('active'))
 $('expand').onclick=()=>document.body.classList.toggle('full')
 $('home').onclick=()=>{render();if(!doc.custom) select(output,true)}
 $('pause').onclick=()=>{paused=!paused;view.pause(paused);$('pause').textContent=paused?'▶':'Ⅱ'}
 $('time').oninput=()=>view.seek(+$('time').value)
 $('search').oninput=list
+$('newPage').onclick=()=>{
+  const name=prompt('Page name')?.trim()
+  if(!name||doc.pages.some(page=>page.name===name)) return
+  const count=doc.pages.length
+  edit(p=>{
+    p.pages??=['Composition']
+    p.pages.push(name)
+  })
+  $('page').value=count
+  $('page').onchange()
+}
 $('page').onchange=()=>{$('search').value='';select(doc.pages[+$('page').value].ops[0],true);$('sheet').focus()}
 function unique(nodes,name) {
   let value=name
@@ -283,6 +337,7 @@ function change(ps,copy,remove=new Set()) {
       else Object.assign(n,{x,y,width,bypass})
     }
     p.nodes=p.nodes.filter((n,i)=>!remove.has(doc.ops[i])&&!remove.has(doc.names.get(n.local)))
+    for(const n of p.nodes) if(n.sectors) n.sectors=n.sectors.map(s=>remove.has(doc.names.get(s))?'':s)
   },id)
   else {
     const extra=copy?ps.map(({op,x,y,width})=>({copy:op,page:op.page,x,y,width})):[]
@@ -292,7 +347,7 @@ function change(ps,copy,remove=new Set()) {
 }
 function add(code,placement) {
   const id=doc.ops.length,store=code===515?doc.library.names.keys().next().value:undefined
-  const node={...placement,name:unique(doc.ops,classes[code].name),code,inputs:[],store,values:[...defaults.get(code)]}
+  const node={...placement,page:+$('page').value,name:unique(doc.ops,classes[code].name),code,inputs:[],store,values:[...defaults.get(code)]}
   if(doc.custom) edit(p=>p.nodes.push(node),id)
   else {
     const {u}=projectDoc({version:1,nodes:[node]},classes).ops[0]

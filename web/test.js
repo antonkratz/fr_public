@@ -8,6 +8,7 @@ import {bounds,compile} from './src/geometry.js'
 import {stackProject,fromStore,template,projectDoc,extendClasses} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
 import {zoneOrigin} from './src/runtime.js'
+import {visibleSectors} from './dist/view.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
 import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
@@ -93,6 +94,37 @@ test('level 101 contains geometry, rooms and monsters, with navigable spawns',()
     for(let i=0;i<60;i++) tick(game,level,new Set(['KeyW']),1/60)
     assert.ok(game.player.distanceTo(spawn.position)>5)
   }
+})
+
+test('Passage keeps cross-page links, door collision, visibility and progression after reload',()=>{
+  const project=template('Passage')
+  projectDoc(project,classes)
+  const d=projectDoc(JSON.parse(JSON.stringify(project)),classes)
+  const scene=compile(d,d.root)
+  assert.equal(d.pages.length,3)
+  assert.equal(d.names.get('First hall').inputs[0],d.names.get('Second hall').inputs[0])
+  assert.deepEqual(scene.rooms.map(r=>r.sector),['South','North'])
+  const game=createGame(scene,scene.spawns[0])
+  const camera=new PerspectiveCamera(70,1,.045,85)
+  const visible=()=>{
+    camera.position.copy(game.player)
+    camera.position.z*=-1
+    return visibleSectors(scene,game,camera)
+  }
+  const doorway=new Vector3(0,1.7,6)
+  assert.equal(floorAt(scene,doorway,game),null)
+  assert.deepEqual([...visible()],['South'])
+  const forward=new Set(['KeyW'])
+  tick(game,scene,forward,1)
+  tick(game,scene,forward,.5)
+  assert.ok(visible().has('North'))
+  camera.rotation.y=Math.PI
+  assert.ok(!visible().has('North'))
+  tick(game,scene,forward,.65)
+  assert.equal(floorAt(scene,doorway,game),1.7)
+  assert.equal(game.checkpoint.zone,2)
+  tick(game,scene,forward,1)
+  assert.equal(game.ended,'Level complete')
 })
 
 function advance(game,seconds,...buttons) {

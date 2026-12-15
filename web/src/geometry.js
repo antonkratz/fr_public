@@ -147,7 +147,7 @@ export function compile(doc,root) {
     if(passes.has(op)) return passes.get(op)
     passes.set(op,null)
     let node
-    if(op.code===1) node=pipeline(stores.get(op.links[0]))
+    if(op.code===1) node=pipeline(op.local?op.inputs[0]:stores.get(op.links[0]))
     else if(op.code>=0xe2&&op.code<=0xe8) {
       used.add(op)
       node={op,inputs:op.inputs.map(pipeline)}
@@ -185,6 +185,7 @@ export function compile(doc,root) {
     }
     switch(code) {
       case 1:
+        if(doc.custom && doc.ops[op.id]===op) return first()
         if (!stores.has(links[0])) skipped.add('Load '+links[0])
         return visit(stores.get(links[0]))
       case 2: case 3: return first()
@@ -336,6 +337,10 @@ export function compile(doc,root) {
         const item={...volume(box,u[6]),grid:Array.from(u.slice(7,10))}
         if((u[6]&3)===2) {
           item.zone=op
+          if(doc.custom && doc.ops[op.id]===op && inputs.length) {
+            item.visual=first()
+            return [item]
+          }
           if(links[0]) item.visual=visit(stores.get(links[0])?.inputs[0])
         }
         return [...first(),item]
@@ -349,6 +354,8 @@ export function compile(doc,root) {
       case 0x11: return [part({enemy:first(),death:visit(inputs[1]),speed:f[6],notice:f[7],life:u[10],monster:op,
         flags:u[9],kill:u[17],spawnSwitch:u[28]},rotation(...f.slice(0,3)).setPosition(vec(f,3)))]
       // Web extensions use the same input and transform convention.
+      case 516: return [part({control:op,children:all()})]
+      case 517: return [part({finish:op})]
       case 0x200: return [part({pickup:true},new M().setPosition(vec(f)))]
       case 0x201: return [part({motion:first(),spin:vec(f),bounce:f[3],rate:f[4]})]
       case 0x202: return first().map(i=>i.geo ? {...i,material:op} : i)
@@ -371,17 +378,28 @@ export function compile(doc,root) {
     for(const item of visit(stores.get('particles-systems'))) if(item.system) systems.set(item.system.u[0],item.system)
   }
   for(const item of items) if(item.system) systems.set(item.system.u[0],item.system)
+  const portals=[]
   const solids = [], rooms = [], spawns = [], shotOnly=[],extraRooms=[]
   for (const item of items) {
+    if(doc.custom && item.portal?.links[0] && item.portal.links[1]) {
+      const {f,u,links,gate}=item.portal
+      const box=new T.Box3().setFromPoints([new V(f[0],f[2],f[4]),new V(f[1],f[3],f[5])])
+      box.applyMatrix4(item.m)
+      portals.push({ends:links,box,gate,cost:f[7]<.02?256:u[6]})
+    }
     if (item.box && (item.mode&3)<2 && !item.box.isEmpty()) {
       const list=item.mode&4?(item.mode&1?shotOnly:extraRooms):item.mode&1?solids:rooms
       const parts=item.cells||cells(item.mode&16?item:{box:item.box})
-      for(const cell of parts) list.push(collisionBox(cell.map(v=>v.clone().applyMatrix4(item.m))))
+      for(const cell of parts) {
+        const box=collisionBox(cell.map(v=>v.clone().applyMatrix4(item.m)))
+        box.sector=item.sector
+        list.push(box)
+      }
     }
     if (item.spawn!==undefined) spawns.push({zone:item.spawn,position:point(item),yaw:item.yaw})
   }
   spawns.sort((a,b)=>a.zone-b.zone)
   const win=campaign?source.ops.find(o=>o.code===9 && o.u[0]===2 && o.inputs[0]?.code===11 && o.inputs[0].u[1]===4):null
-  return {items,solids,rooms,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,
+  return {items,finish:items.find(i=>i.finish)?.finish,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,
     viewport,post,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
 }

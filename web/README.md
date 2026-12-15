@@ -1,5 +1,7 @@
 # Werkkzeug 3 for the browser
 
+**[Game development guide](docs/game-development.md)** · Choose **New → Passage** to explore a working two-room level with a sliding door, checkpoint and exit.
+
 This is a partial reimplementation for openSUSE. It reads the original operator graph in `werkkzeug3_kkrieger/data/kkrieger3383.k` and evaluates it in JavaScript with three.js. The default output is store `101`, which the supplied branch loads through `5r2-scene-000`. The repository's [history](../README.md) explains how this branch differs from the release.
 
 Follow the [editor tutorial](docs/tutorial.md) to create textures, model and animate a rotor, and build a collection game.

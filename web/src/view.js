@@ -113,6 +113,52 @@ function batches(items,material) {
   return group
 }
 
+// A portal projects to a window on the screen. Each successive opening
+// must intersect the window left by the preceding portals (engine.cpp, PortalVisR).
+export function visibleSectors(level,game,camera) {
+  const visible=new Set()
+  for(const room of level.rooms) {
+    if(room.sector && room.containsPoint(game.player) &&
+       room.planes.every(p=>p.distanceToPoint(game.player)>=-.001)) visible.add(room.sector)
+  }
+  if(!visible.size) return null
+  camera.updateMatrixWorld()
+  const projection=new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+  projection.scale(new V(1,1,-1))
+  const frustum=new T.Frustum().setFromProjectionMatrix(projection)
+  const screen=new T.Box2(new T.Vector2(-1,-1),new T.Vector2(1,1))
+  const queue=[...visible].map(name=>({name,cost:0,window:screen}))
+  const visited=new Map()
+  const openings=[]
+  for(const portal of level.portals) {
+    const {box,gate}=portal
+    if(gate&&!game.switches[gate] || !frustum.intersectsBox(box)) continue
+    const rect=new T.Box2()
+    for(let i=0;i<8;i++) {
+      const p=new V(i&1?box.max.x:box.min.x,i&2?box.max.y:box.min.y,i&4?box.max.z:box.min.z)
+      const q=p.applyMatrix4(projection)
+      // A near-plane crossing can project behind the eye. Keep the full window.
+      if(q.z < -1 || q.z > 1) {rect.copy(screen);break}
+      rect.expandByPoint(new T.Vector2(q.x,q.y))
+    }
+    openings.push({...portal,rect})
+  }
+  for(const {name,cost,window} of queue) {
+    const prior=visited.get(name)||[]
+    if(prior.some(v=>v.cost<=cost && v.window.containsBox(window))) continue
+    prior.push({cost,window})
+    visited.set(name,prior)
+    visible.add(name)
+    for(const edge of openings) {
+      const side=edge.ends.indexOf(name)
+      if(side<0 || cost+edge.cost>=256) continue
+      const next=window.clone().intersect(edge.rect)
+      if(!next.isEmpty()) queue.push({name:edge.ends[1-side],cost:cost+edge.cost,window:next})
+    }
+  }
+  return visible
+}
+
 export function viewport(canvas,onFrame) {
   const gameOptions={projectSpeeds:new URLSearchParams(location.search).get('speed')==='project'}
   let gl,renderer
@@ -140,6 +186,48 @@ export function viewport(canvas,onFrame) {
   const orbit = new OrbitControls(camera,canvas)
   const keys = new Set()
   let scene, world, level, game, lights, pool, motions, actors, pickups, torch, rim
+  let sectorGroups,showVolumes=false
+  const overlay=document.createElement('canvas')
+  overlay.style.cssText='position:absolute;inset:0;pointer-events:none;display:none'
+  canvas.after(overlay)
+  function drawVolumes() {
+    const w=canvas.clientWidth,h=canvas.clientHeight
+    if(overlay.width!==w||overlay.height!==h) {overlay.width=w;overlay.height=h}
+    const ctx=overlay.getContext('2d')
+    ctx.clearRect(0,0,w,h)
+    camera.updateMatrixWorld()
+    const matrix=camera.matrixWorldInverse.clone().scale(new V(1,1,-1))
+    const corners=Array.from({length:8},()=>new V())
+    const a=new V(),b=new V()
+    function outline(box) {
+      corners.forEach((p,i)=>p.set(i&1?box.max.x:box.min.x,i&2?box.max.y:box.min.y,
+        i&4?box.max.z:box.min.z).applyMatrix4(matrix))
+      for(let i=0;i<8;i++) for(const bit of [1,2,4]) {
+        if(i&bit) continue
+        a.copy(corners[i])
+        b.copy(corners[i|bit])
+        const near=-camera.near
+        if(a.z>near&&b.z>near) continue
+        if(a.z>near) a.lerp(b,(near-a.z)/(b.z-a.z))
+        if(b.z>near) b.lerp(a,(near-b.z)/(a.z-b.z))
+        a.applyMatrix4(camera.projectionMatrix)
+        b.applyMatrix4(camera.projectionMatrix)
+        ctx.moveTo((1+a.x)*w/2,(1-a.y)*h/2)
+        ctx.lineTo((1+b.x)*w/2,(1-b.y)*h/2)
+      }
+    }
+    function layer(color,items) {
+      ctx.beginPath()
+      for(const item of items) if(!item.disabled) outline(item.box||item)
+      ctx.strokeStyle=color
+      ctx.stroke()
+    }
+    layer('#44faff',level.rooms)
+    layer('#ff6055',level.solids)
+    layer('#ff6055',game.moving)
+    layer('#ffe34a',game.zones)
+    layer('#ca82ff',level.portals)
+  }
   let stageNodes,collectibles,drawEffects,templates,material,post,caption,legacy,shadows,lamps,introMaterial
   function instance(items) {
     if(!templates.has(items)) templates.set(items,batches(items,material))
@@ -195,6 +283,7 @@ export function viewport(canvas,onFrame) {
   function show(doc,result,preview) {
     clear()
     level=result
+    sectorGroups=new Map()
     sequence=result.campaign&&!doc.custom&&introSequence(doc)
     legacy=!doc.custom&&(level.campaign||level.items.some(i=>i.slot))
     post=gl&&(level.post?compositor(renderer,level):legacy?lampGlow(renderer):null)
@@ -235,7 +324,18 @@ export function viewport(canvas,onFrame) {
       map.needsUpdate=true
       scene.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshBasicMaterial({map,side:T.DoubleSide,toneMapped:false,fog:false})))
     } else {
-      world.add(batches(result.items,material))
+      const linked=new Set(result.portals.flatMap(p=>p.ends))
+      const sections=new Map()
+      for(const item of result.items) {
+        const key=linked.has(item.sector)?item.sector:null
+        if(!sections.has(key)) sections.set(key,[])
+        sections.get(key).push(item)
+      }
+      for(const [name,items] of sections) {
+        const group=batches(items,material)
+        world.add(group)
+        if(name) sectorGroups.set(name,group)
+      }
       for(const item of result.items) {
         if(item.light!==undefined) lights.push({...item,pos:flip(place(item.m))})
         if(item.enemy) {
@@ -283,6 +383,9 @@ export function viewport(canvas,onFrame) {
     orbit.enabled=true
     if(fit) {
       const box=new T.Box3().setFromObject(scene)
+      if(box.isEmpty()) {
+        for(const item of [...level.rooms,...level.solids,...game.zones,...level.portals]) box.union(item.box||item)
+      }
       const target=box.getCenter(new V())
       const r=Math.max(.5,box.getSize(new V()).length()*.72)
       camera.position.copy(target).add(new V(.72,.49,.95).normalize().multiplyScalar(r))
@@ -360,6 +463,7 @@ export function viewport(canvas,onFrame) {
   function draw(time) {
     const dt=Math.min(.15,(time-last)/1000)
     last=time
+    overlay.style.display=showVolumes&&!intro&&!bitmap?'block':'none'
     if(intro) return drawIntro(time)
     if(!scene || (!dirty && !playing && (paused || !(motions.length+pickups.length+stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
     dirty=false
@@ -423,6 +527,10 @@ export function viewport(canvas,onFrame) {
     const eye=camera.position
     camera.far=playing?85:2000
     camera.updateProjectionMatrix()
+    if(sectorGroups.size) {
+      const visible=playing?visibleSectors(level,game,camera):null
+      for(const [name,group] of sectorGroups) group.visible=!visible||visible.has(name)
+    }
     if(legacy) {
       updateLights(lights,pool,camera)
       lamps?.update(camera)
@@ -450,9 +558,10 @@ export function viewport(canvas,onFrame) {
     }
     if(!post) renderer.render(scene,camera)
     const triangles=post?post.draw(scene,camera,game.time):renderer.info.render.triangles
+    if(showVolumes&&!bitmap) drawVolumes()
     onFrame({game,playing,clock,triangles,cpu:!gl})
   }
-  new ResizeObserver(()=>{
+  function resizeViewport() {
     const {clientWidth:w,clientHeight:h}=canvas
     if(!w||!h) return
     const pixelBudget=!gl?190000:software?440000:3000000
@@ -460,7 +569,9 @@ export function viewport(canvas,onFrame) {
     renderer.setSize(w,h,false)
     camera.aspect=w/h
     dirty=true
-  }).observe(canvas)
+  }
+  resizeViewport()
+  new ResizeObserver(resizeViewport).observe(canvas)
   renderer.setAnimationLoop(draw)
   orbit.addEventListener('change',()=>{dirty=true})
   window.addEventListener('keydown',e=>{
@@ -490,5 +601,6 @@ export function viewport(canvas,onFrame) {
   })
   return {show,play,stop,reset,startIntro,get hasIntro(){return !!sequence},get playing(){return playing},
     pause(value){paused=value;dirty=true},seek(t){clock=t;dirty=true},
+    volumes(value){showVolumes=value;dirty=true},
     wire(value){world.traverse(obj=>{if(obj.material)obj.material.wireframe=value});dirty=true}}
 }

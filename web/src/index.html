@@ -14,13 +14,14 @@
   <strong>werkkzeug<span>3</span></strong><small>WEB</small>
   <div class="divider"></div><span id="filename">Loading…</span>
   <div class="grow"></div>
-  <select id="new" aria-label="New project"><option value="">＋ New</option><option>Blank</option><option>Game</option><option>Demo</option></select>
+  <select id="new" aria-label="New project"><option value="">＋ New</option><option>Blank</option><option>Game</option><option>Passage</option><option>Demo</option></select>
   <button id="open">Open</button><input id="file" type="file" accept=".json,.k" hidden>
   <button id="save">Save</button><button id="undo" title="Undo (Ctrl Z)" disabled>Undo</button>
 </header>
 <main>
   <aside id="library">
     <h2>Pages <span title="Total operators" id="total"></span></h2>
+    <button id="newPage" hidden>+ Page</button>
     <input id="search" type="search" placeholder="Find operator…" aria-label="Search operators">
     <select id="page" size="12" aria-label="Page"></select>
     <div id="list" hidden></div>
@@ -32,6 +33,7 @@
       <div class="grow"></div>
       <button id="music" hidden>♫ Music</button>
       <button id="intro" hidden>Intro</button>
+      <button id="volumes" title="Walkable space (cyan), solids (red), zones (yellow), portals (violet)">Volumes</button>
       <button id="wire">Wireframe</button>
       <button id="play" class="primary">▶ Play</button>
       <button id="expand" title="Toggle player view" aria-label="Toggle player view">⛶</button>

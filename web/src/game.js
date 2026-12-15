@@ -369,8 +369,11 @@ function step(game,scene,keys) {
   monsterTick(game,scene)
   game.press=''
   if(!game.health) {
-    if(scene.campaign) resume(game)
+    if(scene.campaign||scene.spawns.length>1) resume(game)
     else game.ended='Game over'
+  } else if(scene.finish) {
+    const [key,value]=scene.finish.u
+    if(game.switches[key]===value) game.ended='Level complete'
   } else if(game.pickups.length && game.taken===game.pickups.length) game.ended='All beacons collected'
   else if(!scene.campaign&&!game.pickups.length && game.enemies.length && game.score===game.enemies.length) game.ended='Sector clear'
 }
