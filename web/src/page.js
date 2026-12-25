@@ -161,14 +161,20 @@ export function operatorPage({info,label,select,preview,change,add,jump}) {
   }
   function popup(x,y,group) {
     palette.replaceChildren()
-    for(const opt of [...$('add').options].slice(1).filter(o=>!o.disabled).sort((a,b)=>a.text.localeCompare(b.text))) {
-      const meta=info({code:+opt.value})
-      if(group&&meta.group!==group) continue
-      const b=document.createElement('button')
-      b.textContent=opt.text
-      b.style.background=colors[meta.group]||'#ddd'
-      b.onclick=()=>{palette.hidden=true;insert(+opt.value)}
-      palette.append(b)
+    for(const section of $('add').querySelectorAll('optgroup')) {
+      if(group&&section.label!==group) continue
+      const options=section.querySelectorAll('option:enabled')
+      if(!options.length) continue
+      const heading=document.createElement('b')
+      heading.textContent=section.label
+      palette.append(heading)
+      for(const opt of options) {
+        const b=document.createElement('button')
+        b.textContent=opt.text
+        b.style.background=colors[section.label]||'#ddd'
+        b.onclick=()=>{palette.hidden=true;insert(+opt.value)}
+        palette.append(b)
+      }
     }
     palette.hidden=false
     palette.style.left=Math.max(0,Math.min(x,innerWidth-palette.offsetWidth))+'px'

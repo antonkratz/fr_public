@@ -43,6 +43,22 @@ $('music').onclick=async()=>{
   $('music').classList.toggle('active',!music.paused)
 }
 const info = op=>classes[op.code]||{group:'OTHER',name:'0x'+op.code.toString(16),types:'',labels:[]}
+function operatorMenu(select) {
+  option(select,'＋ Add operator','')
+  const groups=new Map(['ANY','SCENE','MESH','MATERIAL','BITMAP','EFFECT','IPP'].map(name=>[name,[]]))
+  for(const code of defaults.keys()) {
+    const {group}=classes[code]
+    if(!groups.has(group)) groups.set(group,[])
+    groups.get(group).push(code)
+  }
+  for(const [label,codes] of groups) {
+    if(!codes.length) continue
+    const section=element('optgroup',undefined,select)
+    section.label=label
+    codes.sort((a,b)=>classes[a].name.localeCompare(classes[b].name))
+    for(const code of codes) section.append(new Option(classes[code].name,code))
+  }
+}
 const label = op=>op.name||op.links?.[0]||info(op).name
 const inputs = op=>[...op.inputs,...(op.links||[]).map(n=>doc.names.get(n)).filter(Boolean)]
 const isBitmap = op=>bitmapSource(op.store||op)
@@ -497,8 +513,7 @@ try {
   }
   classes=await fetchData('classes.json')
 
-  option($('add'),'＋ Add operator','')
-  for(const code of defaults.keys()) option($('add'),classes[code].name+' · '+classes[code].group,code)
+  operatorMenu($('add'))
   view=viewport(document.querySelector('canvas'),frame)
   load(manifest.name,await fetchData(manifest.file,'arrayBuffer'),manifest.root)
   const mode=document.body.dataset.mode
