@@ -462,7 +462,7 @@ export function viewport(canvas,onFrame) {
     last=time
     overlay.style.display=showVolumes&&!intro&&!bitmap?'block':'none'
     if(intro) return drawIntro(time)
-    if(!scene || (!dirty && !playing && (paused || !(stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
+    if(!scene || (!dirty && !playing && (paused || !(level.previewTime||stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
     dirty=false
     if(!paused) clock+=dt
     if(playing) {

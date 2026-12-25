@@ -529,6 +529,24 @@ test('Canvas fallback clips at the near plane and depth tests in either draw ord
   assert.ok(pixels[4*(32*64+32)+2]>0)
 })
 
+test('preview time follows the selected output, independent of game animation',()=>{
+  assert.equal(level.previewTime,false)
+  assert.equal(compile(doc,doc.names.get('cam16')).previewTime,true)
+  assert.equal(compile(doc,doc.names.get('logo')).previewTime,true)
+
+  const passage=projectDoc(template('Passage'),classes)
+  assert.equal(compile(passage,passage.root).previewTime,false)
+  assert.equal(compile(passage,passage.names.get('Door delay')).previewTime,false)
+  assert.equal(compile(passage,passage.names.get('Raise')).previewTime,true)
+
+  const demo=projectDoc(template('Demo'),classes)
+  assert.equal(compile(demo,demo.root).previewTime,true)
+  assert.equal(compile(demo,demo.names.get('Tilt')).previewTime,false)
+  const spin=demo.names.get('Spin')
+  for(const instruction of spin.program) if(instruction.byte===2) instruction.param=1
+  assert.equal(compile(demo,spin).previewTime,false)
+})
+
 test('animated demo reuses the bitmap and repeats the fin',()=>{
   const d=projectDoc(template('Demo'),classes)
   const scene=compile(d,d.root)

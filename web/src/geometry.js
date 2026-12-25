@@ -131,6 +131,23 @@ function volume(box,mode) {
   return part({box,mode})
 }
 
+// Only expose the slider when seeking the preview clock affects this output.
+// Weapon events, monster rigs and pickups run on their own clocks.
+function usesPreviewTime(items,timeline,used) {
+  const readsTime=op=>op.program.some(a=>a.byte===2&&a.param===0)
+  function timed({control:op,children,delay}) {
+    if(!op) return false
+    if(op.code===5||op.code===6)
+      return timeline?.some(e=>e.name===op.name||e.index===op.id)
+    // Delay can replace the Time variable with its switch-driven value.
+    if(delay&&((delay.u[0]>>4)&3)===0) return false
+    return readsTime(op)||(op.code!==7&&children?.some(timed))
+  }
+  if(items.some(timed)) return true
+  for(const op of used) if((op.code===0xf0||op.code>=0xe2&&op.code<=0xe8)&&readsTime(op)) return true
+  return false
+}
+
 export function compile(doc,root) {
   const source=doc.library||doc, stores = source.names
   const campaign=!!stores.get('101') && (root===stores.get('101') || root===stores.get('5r2-scene-000') ||
@@ -395,7 +412,8 @@ export function compile(doc,root) {
     if (item.spawn!==undefined) spawns.push({zone:item.spawn,position:point(item),yaw:item.yaw})
   }
   spawns.sort((a,b)=>a.zone-b.zone)
+  const previewTime=!campaign&&!settings&&!spawns.length&&usesPreviewTime(items,source.timeline,used)
   const win=campaign?source.ops.find(o=>o.code===9 && o.u[0]===2 && o.inputs[0]?.code===11 && o.inputs[0].u[1]===4):null
-  return {items,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,
+  return {items,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,previewTime,
     viewport,post,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
 }

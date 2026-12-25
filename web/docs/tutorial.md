@@ -140,7 +140,9 @@ Restore Count 8. For a ten-second loop, try 0.1 turns/s and 0.3 cycles/s. Multip
 
 Give each independently moving branch its own Transform. A Transform below Add moves the whole assembly. A Delay below Transform can supply the animation variable from a switch. The [door example](game-development.md#4-build-the-door) shows how.
 
-The slider displays a 60-second window. The web expression editor supports linear, sine, cosine, pulse and ramp functions. Imported documents can contain more complex expressions and splines.
+The slider displays a 60-second window when the preview uses **Time** or a scheduled event. It stays hidden during gameplay and when previewing a game level. To inspect the motion of a switch-driven door, double-click its animated **Transform** above **Delay**.
+
+The web expression editor supports linear, sine, cosine, pulse and ramp functions. Imported documents can contain more complex expressions and splines.
 
 <a id="game"></a>
 ## 6. Build a collection game

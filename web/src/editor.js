@@ -95,8 +95,11 @@ function frame({game,playing,clock,triangles,cpu,intro}) {
     'HP '+game.health+'   /   Kills '+game.score+
     (result.campaign&&result.settings?'   /   Checkpoint '+game.checkpoint.zone+'   /   Slot '+(game.selected+1)+'   /   Ammo '+(game.selected?game.values[4+(game.selected>>1)]:'∞'):'')+
     (game.noticeTime?'   /   '+game.notice:'')
-  $('time').value=clock%60
-  $('seconds').textContent=(clock%60).toFixed(2)+' s'
+  $('timebar').hidden=!result.previewTime||playing||!!intro
+  if(!$('timebar').hidden) {
+    $('time').value=clock%60
+    $('seconds').textContent=(clock%60).toFixed(2)+' s'
+  }
 }
 function render(op=output) {
   try {
@@ -114,7 +117,7 @@ function render(op=output) {
     $('spawn').hidden=!next.spawns.length
     $('spawn').replaceChildren()
     next.spawns.forEach((s,i)=>option($('spawn'),'Spawn '+String(s.zone).padStart(2,'0'),i))
-    $('timebar').hidden=![...next.used].some(o=>o.animations)
+    if(!next.previewTime&&paused) pausePreview(false)
     $('play').disabled=!!preview
     $('intro').hidden=!view.hasIntro
     $('report').textContent='Compatibility · '+next.skipped.size+' skipped'
@@ -385,7 +388,12 @@ $('volumes').onclick=()=>view.volumes($('volumes').classList.toggle('active'))
 $('wire').onclick=()=>view.wire($('wire').classList.toggle('active'))
 $('expand').onclick=()=>document.body.classList.toggle('full')
 $('home').onclick=()=>{render();if(!doc.custom) select(output,true)}
-$('pause').onclick=()=>{paused=!paused;view.pause(paused);$('pause').textContent=paused?'▶':'Ⅱ'}
+function pausePreview(value) {
+  paused=value
+  view.pause(value)
+  $('pause').textContent=value?'▶':'Ⅱ'
+}
+$('pause').onclick=()=>pausePreview(!paused)
 $('time').oninput=()=>view.seek(+$('time').value)
 $('search').oninput=list
 $('newPage').onclick=()=>{
