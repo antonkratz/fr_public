@@ -482,6 +482,44 @@ function select(op,navigate=false) {
   function parameter(i,parent=panel) {
     const type=op.code===0xd0&&[52,53].includes(i)?'c':meta.types[i]
     if(type==='-') return
+    function maskField(title,shift) {
+      const field=element('input',undefined,element('label',title,parent))
+      field.type='number'
+      field.min=0
+      field.max=255
+      field.value=(op.u[i]>>shift)&255
+      field.onchange=()=>{
+        if(field.value&&field.validity.valid) change(i,(op.u[i]&~(255<<shift))|(+field.value<<shift))
+      }
+    }
+    function cycle(title,choices,mask=255) {
+      const picker=element('select',undefined,element('label',title,parent))
+      choices.forEach((label,j)=>option(picker,label,j))
+      picker.value=op.u[i]&mask
+      picker.onchange=()=>change(i,(op.u[i]&~mask)|+picker.value)
+    }
+    if(op.code===0x8a||op.code===0x8b) {
+      if(i===0) maskField('Select (0 = all)',0)
+      else if(i===1) cycle('What',['Normal','Tangent','Color 0','Color 1','UV 0','UV 1','UV 2','UV 3'])
+      else cycle('Type',['Border','Edge','Face'])
+      return
+    }
+    if(i<2&&[0x85,0x86,0x94,0xa8].includes(op.code)) {
+      if(i===0) {
+        maskField('Edge mask',0)
+        maskField('Face mask',8)
+        maskField('Vertex mask',16)
+      } else {
+        cycle('Mode',['Add','Subtract','Set','Set not'],3)
+        if(op.code===0x86||op.code===0xa8) {
+          const box=element('input',undefined,element('label','Face → vertex',parent))
+          box.type='checkbox'
+          box.checked=!!(op.u[i]&4)
+          box.onchange=()=>change(i,op.u[i]^4)
+        }
+      }
+      return
+    }
     if(model&&op.code===0x9c&&i===10&&(op.u[6]&3)===2) {
       const triggers=['Never','Enter','Leave','Collect once','Collect 10s','Collect 30s','Collect 60s','Collect 300s','Use','Hit','Always','Inside','Hit or enter']
       const actions=['None','Enable switch','Disable switch','Toggle switch','Set switch','Set value','Max value','Min value','Add value','Subtract value','Jump pad','Checkpoint']

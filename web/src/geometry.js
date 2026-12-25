@@ -1,6 +1,7 @@
 // Geometry operators adapted from genmesh.cpp and genscene.cpp.
 // Coordinates and rotations stay in Werk space until the renderer flips Z.
 import * as T from 'three'
+import {primitiveEdges,crease,rebuild,share,triangulate} from './crease.js'
 import {srt} from './animation.js'
 import {bitmapReader,hash} from './bitmap.js'
 import {modify,meshOp,transfer} from './mesh.js'
@@ -81,9 +82,8 @@ function vertices(items, edit) {
       edit(v.fromBufferAttribute(p,i))
       p.setXYZ(i,v.x,v.y,v.z)
     }
-    geo.computeVertexNormals()
     geo.boundingBox = geo.boundingSphere = null
-    return part({...item,geo})
+    return rebuild(part({...item,geo}))
   })
 }
 
@@ -177,35 +177,40 @@ export function compile(doc,root) {
     passes.set(op,node)
     return node
   }
+  // A shared input may feed both a creased and an ordinary branch.
+  // Only build the logical edge graph for branches that need it.
+  const edgeCache=new Map()
   let work = 0, vertexWork = 0
-  function visit(op) {
+  function visit(op,trackEdges=false) {
     if (!op) return []
-    if (cache.has(op)) return cache.get(op)
+    if(op.code===0x8a||op.code===0x8b||op.code===0x94) trackEdges=true
+    const results=trackEdges?edgeCache:cache
+    if (results.has(op)) return results.get(op)
     if (active.has(op) || active.size>512) throw Error('Invalid link chain at #'+op.id)
     active.add(op)
     used.add(op)
-    const result = evaluate(meshOp(op))
+    const result = evaluate(meshOp(op),trackEdges)
     work += result.length+1
     if (work>3000000) throw Error('Scene is too large')
     active.delete(op)
-    if (op.name || doc.custom) cache.set(op,result)
+    if (op.name || doc.custom) results.set(op,result)
     return result
   }
-  function evaluate(op) {
+  function evaluate(op,trackEdges) {
     const {inputs,links,code,f,u} = op
-    const first = () => visit(inputs[0])
-    const all = () => inputs.flatMap(visit)
+    const first = () => visit(inputs[0],trackEdges)
+    const all = () => inputs.flatMap(input=>visit(input,trackEdges))
     const primitive = geo => {
       vertexWork += geo.attributes.position.count
       if (vertexWork>2000000) throw Error('Too many vertices')
-      return [part({geo})]
+      return [part({geo,seams:trackEdges?primitiveEdges(geo):null})]
     }
     switch(code) {
       case 1:
-        if(op.store) return visit(op.store)
+        if(op.store) return visit(op.store,trackEdges)
         if(doc.custom && doc.ops[op.id]===op) return first()
         if (!stores.has(links[0])) skipped.add('Load '+links[0])
-        return visit(stores.get(links[0]))
+        return visit(stores.get(links[0]),trackEdges)
       case 2: case 3: return first()
       case 0xd0: case 0xd1: case 0xd3: return []
       case 5: case 6: case 10: case 11: case 14:
@@ -305,8 +310,8 @@ export function compile(doc,root) {
       case 0x85: case 0x86: case 0x87: case 0x8e: case 0x8f: case 0x90: case 0x91:
       case 0x93: case 0x94: case 0x9a: case 0xa3: case 0xa5: case 0xa8: case 0xad:
         return modify(first(),op,read)
-      case 0x8c: return first() // Primitives are already triangulated.
-      case 0x8a: return first().map(i=>i.geo?{...i,flat:!!u[2]}:i)
+      case 0x8c: return first().map(i=>i.seams?triangulate(i,u):i)
+      case 0x8a: case 0x8b: return first().map(i=>i.geo?crease(i,op):i)
       case 0xaf: return [part({slot:{color:u[3],power:f[4],range:f[5]}},new M().setPosition(vec(f)))]
       case 0xb0: return first().map(i=>i.geo?{...i,shadow:!!u[0]}:i)
       case 0x89: return transfer(first(),op)
@@ -323,6 +328,10 @@ export function compile(doc,root) {
               for(let j=0;j<p.count;j++) {
                 if(u[10]&1) uv.setXY(j,uv.getX(j)+i*f[11],uv.getY(j)+i*f[12])
                 if(f[16]) for(let k=0;k<3;k++) p.array[3*j+k]+=i*f[16]*normal.array[3*j+k]
+              }
+              if(f[16]&&copy.seams) {
+                share(copy,'position')
+                rebuild(copy)
               }
             }
             out.push(copy)

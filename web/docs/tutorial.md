@@ -88,8 +88,11 @@ To soften just the grain, move Perlin up one row and insert **BITMAP / Blur** in
 1. Add **MATERIAL / Material** and name it *Glass*. Double-click it to see the sample sphere against a checkerboard.
 2. Choose **Shading → Unlit**, **Blend → Alpha** and **Depth → Read**. This keeps the glass behind solid objects and lets other transparent surfaces show through it.
 3. Set **Alpha A → Color 1**. Leave **Alpha B** unused and **Alpha test** off. Under **Combiner**, set **Color 1 RGB** to `#91daff` and **Color 1 alpha** to `90`. Alpha ranges from 0 (clear) to 255 (opaque). The checkerboard should be visible through the blue tint.
-4. Place **MESH / MatLink** below a six-facet **Cylinder** and choose *Glass* in **Material**. Put **Multiply** below MatLink to give every copy the same surface. **Double sided** also draws the back faces, which makes the tint stronger.
-5. For highlights that move as you orbit, add a **Gradient** from dark blue to white. Set **Mode** to 1 and **Length** to 0.4. Link it to **Texture 3** on *Glass*. Choose **Tex 3 mapping → Reflection** and **Tex 3 → Add**. Orbit around the cylinder to see how the faces catch different parts of the gradient.
+4. Create a **MESH / Cylinder** with **Facets** 6, **Slices** 1 and **Mode** 0. Place **MESH / Crease** directly below it. Set **Select** to 0, **What** to **Normal** and **Type** to **Face**. Each long side now has its own lighting direction.
+5. Place **MESH / MatLink** below Crease and choose *Glass* in **Material**. Put **Multiply** below MatLink to give every copy the same surface. **Double sided** also draws the back faces, which makes the tint stronger.
+6. For highlights that move as you orbit, add a **BITMAP / Gradient** from `#060c21` to `#ffffff`. Set **Angle** to 0.125, **Mode** to 1 and **Length** to 0.4. Link it to **Texture 3** on *Glass*. Choose **Tex 3 mapping → Reflection** and **Tex 3 → Add**. Orbit around the cylinder to see how the faces catch different parts of the gradient.
+
+Open [Camera.k](examples/Camera.k) and bypass *Facets* to compare the reflections. Crease changes how the surface catches light. An unlit material with only a constant color stays uniform. The gradient supplies the bright and dark areas that appear in the reflection.
 
 **Alpha A** and **Alpha B** multiply together. Choose **Texture 1** for B to vary opacity across the surface. A black-and-white bitmap with opaque colors still has full alpha. To turn brightness into alpha, put a color bitmap on the left and the mask on the right above **Merge** with **Mode** 4. Link Merge to Texture 1.
 
@@ -135,6 +138,16 @@ Choose the operation according to what needs to change. Use **Wireframe** to see
 - **Smooth surface to uneven terrain.** Put a **Grid** with 32 divisions on both axes beside **BITMAP / Perlin**. Span both with **MESH / Displace**. Set its three amplitude components to `0, 0.4, 0`. Bright and dark texels move vertices in opposite directions along the surface normal. Orbit to see the profile. Add a MatLink with a material beneath Displace to color the result.
 
 For a more complex model, build each distinct part separately. A chair can use one scaled cube for a seat, a second for the back, and a leg copied twice along X and then twice along Z. Combine the branches with Add and place the final Transform below it. Add groups the parts and preserves their intersecting faces. For a doorway, build two posts and a lintel around the opening. The web palette has no general Boolean cutter or freehand vertex editor.
+
+### Choose which edges stay sharp
+
+Imagine that you want a sharp rim where a cylinder meets its caps, while the sides stay smooth. The cylinder already marks its caps with face mask 1. Set **Crease → Select** to 1, **What** to **Normal** and **Type** to **Border**. To round that rim again, add **UnCrease** with the same settings. The shape and the number of faces stay the same.
+
+- **Border** follows the outline of the selected faces. On a closed object, selecting every face leaves no border.
+- **Edge** reads the edge mask. For example, put **Select Cube** above Crease, set **Edge mask** to 2 and enclose both endpoints of the edges you want. Use **Select** 2 and **Type** Edge below it.
+- **Face** affects every edge of each selected face, including edges between selected faces. **Select** 0 means all. The diagonal that the renderer uses to draw a quad stays smooth.
+
+**What** controls which values can differ across an edge. **Normal** controls lighting and reflections. **Tangent** controls the direction used for bump mapping. **Color 0** and **Color 1** separate vertex colors. **UV 0** through **UV 3** separate texture coordinates. For example, use a UV crease to let a texture wrap around a cylinder while keeping the lighting smooth.
 
 <a id="animation"></a>
 ## 5. Animate a four-second demo
@@ -241,6 +254,7 @@ The group tells you what kind of data you are editing. For example, **BITMAP / B
 | Bitmap lighting | Normals, Light, Bump | Derive directions from height or shade a texture to suggest relief. Use mesh Displace for a changing silhouette. |
 | Mesh sources | Cube, Cylinder, Sphere, Torus, Grid | Start with a box, tube, ball, ring or sheet. |
 | Mesh selection | Select All, Select Cube, SelectSphere, Select Random | Mark regions for later operations. Match the modifier selector to the mask you set. |
+| Mesh edges | Crease, UnCrease | Separate or rejoin normals, tangents, colors or texture coordinates across selected edges. |
 | Mesh editing | Extrude, Bevel, Subdivide, Delete Faces, Invert | Extend faces, shape edges, increase triangle density, open holes or flip winding. |
 | Mesh deformation | Transform, Bend 2, Perlin, Displace | Reposition geometry, curve it, perturb vertices with noise or deform it from a bitmap. |
 | Mapping and material | UVProject, TransEx, Material, MatLink | Generate texture coordinates, transform a vertex attribute such as UVs or apply color and a bitmap. |

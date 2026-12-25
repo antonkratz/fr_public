@@ -52,7 +52,7 @@ export function softwareRenderer(canvas) {
   if(!context) throw Error('Could not start WebGL 2 or Canvas 2D. Close other graphics tabs and reload.')
   const info={render:{triangles:0}}
   const frustum=new T.Frustum(),matrix=new T.Matrix4(),normal=new T.Matrix3()
-  const pos=new T.Vector3(),dir=new T.Vector3(),lights=[]
+  const pos=new T.Vector3(),dir=new T.Vector3(),eye=new T.Vector3(),lights=[]
   let width,height,buffer,depth,ratio=1,near,far,fx,fy,cx,cy,fog,fogRGB
   let left,top,right,bottom
   let mirrored=false
@@ -224,7 +224,7 @@ export function softwareRenderer(canvas) {
         if(mat.userData.envi) {
           a[i+8]=a[i+3];a[i+9]=a[i+4]
           dir.fromBufferAttribute(n,v).applyNormalMatrix(normal)
-          if(mat.userData.envi===2) dir.copy(pos.normalize().reflect(dir))
+          if(mat.userData.envi===2) dir.copy(eye.copy(pos).normalize().reflect(dir))
           a[i+3]=.5+.5*dir.x;a[i+4]=.5-.5*dir.y
         }
         if(mat.isMeshBasicMaterial) {

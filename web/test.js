@@ -404,6 +404,99 @@ test('cylinder origin is independent of caps and preserves rim selections',()=>{
   }
 })
 
+function hexagon(...ops) {
+  const nodes=[[0x82,[6,1,1,1,0]],...ops].map(([code,values],i)=>
+    ({name:'Step '+i,code,values,inputs:i?['Step '+(i-1)]:[]}))
+  const d=projectDoc(stackProject({version:1,nodes},classes),classes)
+  const bytes=writeProject(d,classes),saved=openProject(bytes,classes)
+  assert.deepEqual(writeProject(saved,classes),bytes)
+  return compile(saved,saved.root).items[0]
+}
+
+const sharp=[0x8a,[0,0,2]],smooth=[0x8b,[0,0,2]]
+const direction=(geo,i)=>new Vector3().fromBufferAttribute(geo.attributes.normal,geo.index.array[i])
+
+test('Crease and UnCrease round-trip as Werk operators and keep the UV seam independent',()=>{
+  const {geo}=hexagon(sharp)
+  assert.equal(geo.attributes.position.count,24)
+  for(let face=0;face<6;face++) {
+    const n=direction(geo,6*face)
+    for(let j=1;j<6;j++) assert.ok(n.distanceTo(direction(geo,6*face+j))<1e-6)
+    assert.ok(Math.abs(n.dot(direction(geo,6*((face+1)%6)))-.5)<1e-6)
+  }
+  const round=hexagon(sharp,smooth).geo
+  assert.equal(round.attributes.position.count,14)
+  const {normal,position,uv}=round.attributes
+  for(let i=0;i<position.count;i++) {
+    assert.ok(Math.abs(normal.getX(i)-2*position.getX(i))<1e-6)
+    assert.ok(Math.abs(normal.getZ(i)-2*position.getZ(i))<1e-6)
+  }
+  assert.equal(Math.min(...uv.array),0)
+  assert.equal(Math.max(...uv.array),1)
+})
+
+test('Border, Edge and Face use separate selection masks and skip quad diagonals',()=>{
+  const select=[0x86,[2<<8,2,.25,0,0,.6,2,1.1]]
+  const border=hexagon(select,[0x8a,[2,0,0]])
+  assert.deepEqual([...border.faces],[2,2,2,2,2,2,0,0,0,0,0,0])
+  assert.equal(border.geo.attributes.position.count,16)
+  assert.equal(hexagon(select,[0x8a,[2,0,2]]).geo.attributes.position.count,20)
+  assert.equal(hexagon(select,[0x8a,[2,0,1]]).geo.attributes.position.count,14)
+  const edge=[0x86,[4,2,.433,0,.25,.05,2,.05]]
+  const cut=[0x8a,[4,0,1]]
+  assert.equal(hexagon(edge,cut).geo.attributes.position.count,16)
+  assert.equal(hexagon(edge,cut,[0x8b,[4,0,1]]).geo.attributes.position.count,14)
+  assert.equal(hexagon(edge,[0x85,[4,1]],cut).geo.attributes.position.count,14)
+  const random=[0x94,[0x40404,2,128,37]]
+  const chosen=hexagon(random,cut)
+  assert.deepEqual(chosen.geo.index.array,hexagon(random,cut).geo.index.array)
+  assert.ok(chosen.faces.includes(4)&&chosen.faces.includes(0))
+  for(let i=0;i<12;i+=2) assert.equal(chosen.faces[i],chosen.faces[i+1])
+})
+
+test('UV, color and tangent creases separate only their own values',()=>{
+  for(let what=1;what<8;what++) {
+    const cut=[0x8a,[0,what,2]]
+    const {geo}=hexagon(cut,sharp,smooth)
+    assert.equal(geo.attributes.position.count,24)
+    assert.ok(direction(geo,2).distanceTo(direction(geo,6))<1e-6)
+    if(what===1) {
+      const {normal,tangent}=geo.attributes
+      for(let i=0;i<tangent.count;i++) {
+        const t=new Vector3().fromBufferAttribute(tangent,i)
+        assert.ok(Math.abs(t.length()-1)<1e-6)
+        assert.ok(Math.abs(t.dot(new Vector3().fromBufferAttribute(normal,i)))<1e-6)
+        assert.equal(Math.abs(tangent.getW(i)),1)
+      }
+    }
+    const joined=hexagon(cut,[0x8b,[0,what,2]])
+    assert.equal(joined.geo.attributes.position.count,what===4?12:14)
+  }
+  const writeColor=[0x89,[0,1,1,1,0,0,0,0,0,0,1,3]]
+  const colorAt=(geo,i)=>new Vector3().fromBufferAttribute(geo.attributes.color,geo.index.array[i])
+  const shared=hexagon(sharp,writeColor).geo
+  const split=hexagon(sharp,[0x8a,[0,2,2]],writeColor).geo
+  assert.ok(colorAt(shared,2).distanceTo(colorAt(shared,6))<1e-6)
+  assert.ok(colorAt(split,2).distanceTo(colorAt(split,6))>.9)
+})
+
+test('Hard edges survive subdivision and displacement without cracks or extra extrusion walls',()=>{
+  const refined=hexagon(sharp,[0x87,[0,0,1]],[0x8e,[0,.2]])
+  const {geo,seams}=refined,points=new Map()
+  assert.equal(geo.index.count,144)
+  for(let i=0;i<seams.points.length;i++) {
+    const p=new Vector3().fromBufferAttribute(geo.attributes.position,i),id=seams.points[i]
+    if(points.has(id)) assert.ok(points.get(id).distanceTo(p)<1e-6)
+    points.set(id,p)
+  }
+  assert.equal(points.size,36)
+  assert.equal(geo.attributes.position.count,54)
+  const extruded=hexagon(sharp,[0x9a,[0,0,4,1,0,1,0]])
+  assert.equal(extruded.geo.index.count,36+12*6)
+  const inverted=hexagon(sharp,[0xa3,[0]])
+  assert.ok(direction(inverted.geo,0).dot(direction(hexagon(sharp).geo,0))<-.999)
+})
+
 test('radial collision cells meet at the axis and retain both end planes',()=>{
   const d=projectDoc({version:1,nodes:[
     {name:'CollCube',code:0x9c,values:[-1,1,0,4,-1,1,17,1,8,6],inputs:[]}
@@ -783,6 +876,17 @@ test('Camera.k opens inside the sky, seeks deterministically and restores its au
   view.seek(0)
   next(3000)
   assert.deepEqual(pixels,start)
+  // Keep the camera, shape and material identical. Only the reflection
+  // directions on the rays change when we smooth their side edges.
+  const facets=d.names.get('Facets')
+  assert.equal(facets.code,0x8a)
+  facets.u[2]=0
+  view.show(d,compile(d,d.root))
+  view.pause(true)
+  view.seek(0)
+  next(3500)
+  assert.notDeepEqual(pixels,start)
+  facets.u[2]=2
   vp.f.set([.25,.25,.75,.75],20)
   d.names.get('Master Camera').f[6]=1
   view.show(d,level)

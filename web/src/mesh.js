@@ -1,5 +1,6 @@
 import * as T from 'three'
-import {noise,hash} from './bitmap.js'
+import {noise} from './bitmap.js'
+import {channels,edgeKey,diagonal,rebuild,selectEdges,selectFaces,share,tangents} from './crease.js'
 import {srt} from './animation.js'
 
 const V=T.Vector3, tau=Math.PI*2
@@ -34,12 +35,12 @@ export function meshOp(op) {
 }
 
 export function transfer(items,{u,f}) {
-  const names=['position','normal','tangent','color','color1','uv','uv1','uv2','uv3']
+  const names=['position',...channels]
   const mat=srt(f,1),v=new V()
   return items.map(item=>{
     if(!item.geo) return item
     const geo=item.geo.clone().applyMatrix4(item.m),a=geo.attributes
-    if(u[10]===2&&!a.tangent) geo.computeTangents()
+    if(u[10]===2&&!a.tangent) tangents(geo,item.seams)
     const src=a[names[u[10]]],dest=names[u[11]]
     if(!src||!dest) return item
     const n=u[11]>=5?2:u[11]===2?4:3
@@ -49,9 +50,30 @@ export function transfer(items,{u,f}) {
       if(n===2) a[dest].setXY(i,v.x,v.y)
       else a[dest].setXYZ(i,v.x,v.y,v.z)
     }
-    if(u[11]===0) {geo.computeVertexNormals();geo.boundingBox=geo.boundingSphere=null}
-    return {...item,geo,m:new T.Matrix4()}
+    item={...item,geo,m:new T.Matrix4()}
+    share(item,dest)
+    if(dest==='position') {
+      geo.boundingBox=geo.boundingSphere=null
+      return rebuild(item)
+    }
+    if(dest==='uv'&&a.tangent) tangents(geo,item.seams)
+    return item
   })
+}
+
+// Mesh_SelectRandom takes the high byte of sGetRnd, sampling the edges
+// first, then vertices, then faces. Ratio and seed are both bytes.
+function randomSelection(ratio,seed) {
+  seed=Math.imul(seed,31744)^(seed<<23)
+  const mix=(Math.imul(seed,139)+Math.trunc(Math.imul(seed,121)/17))|0
+  let state=0
+  function draw() {
+    const first=Math.imul(state,0x343fd)+0x269ec3
+    state=Math.imul(first,0x343fd)+0x269ec3
+    return ((first>>>18)&255)<=ratio
+  }
+  for(let i=0;i<4;i++) {state^=mix;draw()}
+  return draw
 }
 
 function select(item,{code,u,f}) {
@@ -60,20 +82,35 @@ function select(item,{code,u,f}) {
   const vertices=new Uint8Array(item.vertices||p.count)
   const faces=new Uint8Array(item.faces||idx.length/3)
   const hit=new Uint8Array(p.count)
-  function mark(list,i,bits,on) {
-    if(u[1]>=2 || on) list[i]&=~bits
-    if(u[1]!==1 && (u[1]===3?!on:on)) list[i]|=bits
+  const mode=u[1]&3
+  function mark(value,bits,on) {
+    if(mode>=2||on) value&=~bits
+    if(mode!==1&&(mode===3?!on:on)) value|=bits
+    return value
   }
-  for(let i=0;i<p.count;i++) {
+  const random=code===0x94?randomSelection(u[2],u[3]):null
+  if(!random) for(let i=0;i<p.count;i++) {
     const v=at(p,i).applyMatrix4(m).sub(center)
-    hit[i]=code===0x85 || (code===0x94?hash(i,0,u[2])*100<u[3]:
-      code===0xa8?v.divide(size).lengthSq()<=1:
+    hit[i]=code===0x85 || (code===0xa8?v.divide(size).lengthSq()<=1:
       Math.abs(v.x)<=size.x && Math.abs(v.y)<=size.y && Math.abs(v.z)<=size.z)
-    mark(vertices,i,u[0]>>>16,hit[i])
   }
-  for(let i=0;i<idx.length;i+=3)
-    mark(faces,i/3,u[0]>>8,code===0x94?hash(i,1,u[2])*100<u[3]:hit[idx[i]]&&hit[idx[i+1]]&&hit[idx[i+2]])
-  return {...item,vertices,faces}
+  const seams=item.seams&&(random||(u[0]&255))?selectEdges(item,hit,(value,on)=>mark(value,u[0]&255,on),random):item.seams
+  if(random) {
+    const shared=new Map()
+    for(let i=0;i<p.count;i++) {
+      const point=seams.points[i],value=random()
+      if(!shared.has(point)) shared.set(point,value)
+      hit[i]=shared.get(point)
+    }
+  }
+  const chosen=selectFaces(item,hit,random)
+  for(let i=0;i<faces.length;i++) faces[i]=mark(faces[i],(u[0]>>8)&255,chosen[i])
+  if(u[1]&4) {
+    hit.fill(0)
+    idx.forEach((x,i)=>{if(chosen[Math.floor(i/3)]) hit[x]=1})
+  }
+  for(let i=0;i<p.count;i++) vertices[i]=mark(vertices[i],u[0]>>>16,hit[i])
+  return {...item,vertices,faces,seams}
 }
 
 // Operate on indexed triangles. Share new edge points between neighboring
@@ -86,6 +123,25 @@ function topology(item,{code,u,f}) {
   const coords=Array.from({length:pos.count},(_,i)=>new T.Vector2().fromBufferAttribute(uv,i))
   const bits=Array.from(item.vertices||new Uint8Array(pos.count))
   const indices=[],faces=[],edges=new Map(),copies=new Map()
+  const ids=item.seams&&Array.from(item.seams.points)
+  const flags=ids&&new Map(item.seams.edges),newIds=new Map(),sources=[]
+  const extra=channels.slice(2).filter(name=>name!=='uv'&&geo.attributes[name])
+  let nextId=ids?ids.reduce((n,x)=>Math.max(n,x+1),0):0
+  function duplicate(a,b) {
+    if(extra.length) sources.push([a,b])
+    if(!ids) return
+    const k=edgeKey(ids[a],ids[b])
+    if(!newIds.has(k)) newIds.set(k,nextId++)
+    const id=newIds.get(k)
+    ids.push(id)
+    // Refinement replaces each edge with two edges. A former quad's
+    // internal diagonal becomes ordinary unmarked triangle edges.
+    const value=flags.get(k)&~diagonal
+    if(a!==b&&value) {
+      flags.set(edgeKey(ids[a],id),value)
+      flags.set(edgeKey(id,ids[b]),value)
+    }
+  }
   function emit(a,b,c,mask) {indices.push(a,b,c);faces.push(mask)}
   const key=(a,b)=>Math.min(a,b)*pos.count+Math.max(a,b)
   const adjacent=new Map()
@@ -93,6 +149,7 @@ function topology(item,{code,u,f}) {
     const k=key(a,b)
     if(edges.has(k)) return edges.get(k)
     const n=points.length
+    duplicate(a,b)
     points.push(points[a].clone().lerp(points[b],.5))
     coords.push(coords[a].clone().lerp(coords[b],.5))
     bits.push(bits[a]&bits[b])
@@ -128,6 +185,7 @@ function topology(item,{code,u,f}) {
   }
   if(code===0x9a||code===0x90) for(const i of copies.keys()) {
     copies.set(i,points.length)
+    duplicate(i,i)
     const v=points[i].clone().sub(center)
     if(code===0x90) v.multiplyScalar(1-f[2]).addScaledVector(at(geo.attributes.normal,i),f[1])
     else {
@@ -150,7 +208,8 @@ function topology(item,{code,u,f}) {
     } else if(code===0x90||code===0x9a) {
       emit(copies.get(a),copies.get(b),copies.get(c),mask)
       for(const [i,j] of [[a,b],[b,c],[c,a]]) {
-        const k=key(i,j)
+        const k=ids?edgeKey(ids[i],ids[j]):key(i,j)
+        if(ids&&flags.has(k)) flags.set(edgeKey(ids[copies.get(i)],ids[copies.get(j)]),flags.get(k))
         if(!edges.delete(k)) edges.set(k,[i,j])
       }
     }
@@ -163,13 +222,25 @@ function topology(item,{code,u,f}) {
       points[i]=old[i].clone().lerp(avg.divideScalar(neighbors.length),.375*f[1])
     }
   } else for(const [i,j] of edges.values()) {
+    if(ids) flags.set(edgeKey(ids[i],ids[copies.get(j)]),diagonal)
     emit(i,j,copies.get(j),u[1]);emit(i,copies.get(j),copies.get(i),u[1])
   }
   const out=new T.BufferGeometry().setFromPoints(points)
   out.setIndex(indices)
   out.setAttribute('uv',new T.Float32BufferAttribute(coords.flatMap(v=>v.toArray()),2))
-  out.computeVertexNormals()
-  return {...item,geo:out,vertices:Uint8Array.from(bits),faces:Uint8Array.from(faces)}
+  for(const name of extra) {
+    const attr=geo.attributes[name]
+    const size=attr.itemSize,data=new Float32Array(points.length*size)
+    data.set(attr.array)
+    sources.forEach(([a,b],i)=>{
+      for(let j=0;j<size;j++) data[(pos.count+i)*size+j]=(data[a*size+j]+data[b*size+j])*.5
+    })
+    out.setAttribute(name,new T.BufferAttribute(data,size))
+  }
+  const seams=ids&&{points:Uint32Array.from(ids),edges:flags,tangents:!!geo.attributes.tangent}
+  item={...item,geo:out,vertices:Uint8Array.from(bits),faces:Uint8Array.from(faces),seams}
+  share(item,'position')
+  return rebuild(item,true)
 }
 
 export function modify(items,op,read) {
@@ -229,8 +300,9 @@ export function modify(items,op,read) {
       }
       p.setXYZ(i,v.x,v.y,v.z)
     }
-    if(code!==0xad && code!==0xa5) geo.computeVertexNormals()
+    share(item,code===0xad?'color':code===0xa5?'uv':'position')
+    if(code===0xa5&&geo.attributes.tangent) tangents(geo,item.seams)
     geo.boundingBox=geo.boundingSphere=null
-    return item
+    return code===0xad||code===0xa5?item:rebuild(item)
   })
 }

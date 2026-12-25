@@ -234,12 +234,12 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
 // Batch by material and spatial cell so that distant rooms can be culled.
 function batches(items,material) {
   const group = new T.Group(), sets = new Map()
-  for (const {geo,m,material:key,shadow,flat} of items) if(geo) for(const mat of material.passes(key)) {
+  for (const {geo,m,material:key,shadow} of items) if(geo) for(const mat of material.passes(key)) {
     const cell = place(m).divideScalar(24).floor().toArray().join()
     const colors=!!geo.attributes.color
-    const id = [mat.id,cell,Object.keys(geo.attributes).sort().join(),shadow,!!flat].join('@')
+    const id = [mat.id,cell,Object.keys(geo.attributes).sort().join(),shadow].join('@')
     if (!sets.has(id)) {
-      const surface=colors||flat?Object.assign(mat.clone(),{vertexColors:colors,flatShading:!!flat}):mat
+      const surface=colors?Object.assign(mat.clone(),{vertexColors:true}):mat
       // three.js does not copy shader callbacks when cloning a material.
       surface.onBeforeCompile=mat.onBeforeCompile
       surface.customProgramCacheKey=mat.customProgramCacheKey
