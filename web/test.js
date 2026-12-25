@@ -5,10 +5,11 @@ import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Col
 import {fits} from './src/page.js'
 import {readWerk,changeWerk} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
-import {stackProject,fromStore,template,projectDoc,openProject,writeProject} from './src/projects.js'
+import {defaults,expression,stackProject,fromStore,template,projectDoc,openProject,writeProject} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
-import {zoneOrigin} from './src/runtime.js'
-import {visibleSectors,surfaces} from './dist/view.js'
+import {demoCamera,applyCamera,cameraPose} from './src/camera.js'
+import {zoneOrigin,updateScripts} from './src/runtime.js'
+import {visibleSectors,surfaces,viewport} from './dist/view.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
 import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
@@ -648,6 +649,147 @@ test('Canvas fallback clips at the near plane and depth tests in either draw ord
   red.material.alphaTest=.45
   renderer.render(scene,camera)
   assert.ok(pixels[4*(32*64+32)+2]>0)
+})
+
+function demoShot(nodes) {
+  const project=stackProject({version:1,title:'Shot',nodes},classes)
+  const bytes=writeProject(projectDoc(project,classes),classes)
+  const d=openProject(bytes,classes)
+  assert.deepEqual(writeProject(d,classes),bytes)
+  const level=compile(d,d.root)
+  assert.equal(level.authoredView,true)
+  assert.equal(level.spawns.length,0)
+  const game=createGame(level,{position:new Vector3(),yaw:0})
+  const camera=new PerspectiveCamera(70,2)
+  function sample(time) {
+    game.time=time
+    updateScripts(level,game,0)
+    const frame=demoCamera(level,game)
+    applyCamera(camera,frame)
+    return frame
+  }
+  return {camera,level,sample}
+}
+
+test('Scene Camera controls an animated shot inside a large sky sphere without a spawn',()=>{
+  const {camera,level,sample}=demoShot([
+    {name:'Sphere',code:0x84,inputs:[],values:[]},
+    {name:'Sky',code:0xc3,inputs:['Sphere'],values:[50,50,50]},
+    {name:'Eye',code:0xc6,inputs:[],values:[1,1,1,0,0,.125,0,0,-6]},
+    {name:'Orbit',code:0xc3,inputs:['Eye'],values:[],program:expression(4,.25)}
+  ])
+  assert.equal(level.previewTime,true)
+  sample(0)
+  assert.deepEqual(camera.position.toArray(),[0,0,6])
+  assert.ok(Math.abs(cameraPose(camera)[2]-.125)<1e-6)
+  sample(1)
+  assert.ok(camera.position.distanceTo(new Vector3(-6,0,0))<1e-5)
+  assert.ok(camera.getWorldDirection(new Vector3()).x>.999)
+  sample(0)
+  assert.ok(camera.position.z===6)
+})
+
+test('Viewport uses its own pose or the shared camera and animated master lens',()=>{
+  function shot(shared) {
+    const values=[...defaults.get(0xf0)]
+    values[1]=shared?7:3
+    values[2]=0xff2b1755
+    values[8]=-4
+    values[9]=120
+    values[10]=.25
+    values[11]=.5
+    values[12]=-.25
+    values[13]=2
+    values[14]=1.5
+    return demoShot([
+      {name:'Eye',code:0xc6,inputs:[],values:[1,1,1,0,0,0,0,1,-8]},
+      {name:'Cube',code:0x81,inputs:[],values:[]},
+      {name:'Scene',code:0xc1,inputs:['Cube','Eye'],values:[]},
+      {name:'Window',code:0xf0,inputs:['Scene'],values},
+      {name:'Master',code:15,inputs:[],values:[0,0,0,0,0,-5,200,.5],program:expression(10,.5)}
+    ])
+  }
+  const {sample,camera}=shot(false)
+  const frame=sample(1)
+  assert.equal(frame.color,0x2b1755)
+  assert.deepEqual(camera.position.toArray(),[0,0,4])
+  assert.equal(camera.near,.25)
+  assert.equal(camera.far,120)
+  const origin=new Vector3().project(camera)
+  assert.equal(origin.x,.5)
+  assert.equal(origin.y,-.25)
+  assert.equal(camera.projectionMatrix.elements[0],2)
+  assert.ok(Math.abs(camera.projectionMatrix.elements[5]-3)<1e-6)
+  const shared=shot(true)
+  shared.sample(3)
+  assert.deepEqual(shared.camera.position.toArray(),[0,1,8])
+  assert.equal(shared.camera.near,.5)
+  assert.equal(shared.camera.far,200)
+  assert.equal(shared.camera.projectionMatrix.elements[0],1.5)
+  assert.equal(shared.level.previewTime,true)
+})
+
+test('Master Camera and Viewport expressions animate independently and respect Free Camera',()=>{
+  const master=demoShot([{code:15,name:'Master',values:[0,0,0,0,0,-6],inputs:[],program:expression(1,.125)}])
+  master.sample(2)
+  assert.ok(master.camera.getWorldDirection(new Vector3()).x>.999)
+  const window=demoShot([{code:0xf0,name:'Window',values:[],inputs:[],program:expression(8,-2)}])
+  const frame=window.sample(4)
+  assert.equal(window.camera.position.z,8)
+  assert.equal(window.level.previewTime,true)
+  window.camera.position.x=5
+  applyCamera(window.camera,frame,true)
+  assert.equal(window.camera.position.x,5)
+  applyCamera(window.camera,frame)
+  assert.equal(window.camera.position.x,0)
+})
+
+test('Camera.k opens inside the sky, seeks deterministically and restores its authored view',t=>{
+  const bytes=Uint8Array.from(readFileSync('docs/examples/Camera.k')).buffer
+  const d=openProject(bytes,classes),level=compile(d,d.root)
+  assert.deepEqual(writeProject(d,classes),bytes)
+  assert.equal(level.skipped.size,0)
+  assert.equal(level.previewTime,true)
+  let next,pixels,frame
+  const events={addEventListener(){},removeEventListener(){}}
+  const context={createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),putImageData:img=>{pixels=img.data}}
+  const canvas={...events,style:{},dataset:{},clientWidth:200,clientHeight:100,
+    getContext:()=>context,after(){},getRootNode:()=>document}
+  const globals={location:{search:'?renderer=cpu'},window:events,document:{...events,createElement:()=>({style:{}})},
+    requestAnimationFrame:fn=>{next=fn},ResizeObserver:class {observe(){}},devicePixelRatio:1}
+  for(const [key,value] of Object.entries(globals)) {
+    const old=Object.getOwnPropertyDescriptor(globalThis,key)
+    t.after(()=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key])
+    globalThis[key]=value
+  }
+  const view=viewport(canvas,f=>{frame=f})
+  view.show(d,level)
+  view.pause(true)
+  next(0)
+  const start=pixels.slice()
+  assert.ok(frame.triangles>1000)
+  assert.ok(new Set(start).size>128)
+  const camera=d.names.get('Camera'),vp=d.names.get('Viewport')
+  assert.ok(Math.abs(view.captureCamera(camera)[5]+6)<1e-6)
+  view.setFreeCamera(true)
+  view.seek(5)
+  next(1000)
+  assert.ok(Math.abs(view.captureCamera(vp)[4]-1.05)<.01)
+  assert.ok(Math.abs(view.captureCamera(vp)[3])<1e-6)
+  view.setFreeCamera(false)
+  next(2000)
+  assert.ok(view.captureCamera(vp)[3]<-2)
+  assert.notDeepEqual(pixels,start)
+  view.seek(0)
+  next(3000)
+  assert.deepEqual(pixels,start)
+  vp.f.set([.25,.25,.75,.75],20)
+  d.names.get('Master Camera').f[6]=1
+  view.show(d,level)
+  next(4000)
+  assert.deepEqual([...pixels.slice(0,4)],[0,0,0,255])
+  const center=4*(50*200+100)
+  assert.deepEqual([...pixels.slice(center,center+4)],[9,7,36,255])
 })
 
 test('preview time follows the selected output, independent of game animation',()=>{

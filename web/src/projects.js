@@ -23,7 +23,11 @@ function material(color=white,scale=1,lit=true) {
 const material20=[0x10,white,white,16,.01,0,0,0,2,2,2,2,1,1,1,1,2,2,2,0,1,1,1,0,
   1,1,1,0,0,0,0,0,0,1,1,0,0,0]
 const identity=[1,1,1,0,0,0,0,0,0]
+// Edit_Misc_MasterCam, Edit_Scene_Camera and Edit_IPP_Viewport in werkops.cpp.
+const masterCamera=[0,0,0,0,0,0,4096,.125,0,0,1,1]
+const viewport=[4,3,0xff000000,...masterCamera,0xff000000,4096,16,.015,2,0,0,1,1]
 export const defaults = new Map([
+  [0x0f,masterCamera],[0xc6,identity],[0xf0,viewport],
   [6,[1]],[8,[0,0,.5,0,1,1,1]],[0x96,[0,0]],[0xd0,material()],[0xd1,[]],[0xd3,material20],[1,[]],[2,[]],[0xcb,[]],[0xcd,[-1,1,0,3,-.1,.1,1,1]],
   [0x81,[1,1,1,1,1,1,1,0,0,0,0,0,0]], [0x82,[24,1,0,1,0]], [0x84,[32,20]],
   [0x83,[48,12,1,.15,0,1,0]], [0x9d,[0,8,8]],
@@ -57,7 +61,7 @@ export const defaults = new Map([
   [0xe5,[5,1,0x404040,4]],[0xe6,[5,white,4,0x404040]],
   [0xe7,[5,6,128,0x404040]],[0xe8,[5]]
 ])
-export const sources = new Set([1,0xd0,0xd3,0xcd,0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x32,0x34,0x13,0xc4,0x63,0x64])
+export const sources = new Set([0x0f,0xc6,1,0xd0,0xd3,0xcd,0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x32,0x34,0x13,0xc4,0x63,0x64])
 export function isFloat(type) { return ['e','f','g'].includes(type) }
 
 export function fromStore(doc,name) {

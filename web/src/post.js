@@ -48,7 +48,7 @@ export function lampGlow(renderer) {
 export function compositor(renderer,level) {
   const targets=[],quad=new T.PlaneGeometry(2,2),camera=new T.Camera()
   const mat=new T.ShaderMaterial({
-    depthTest:false,depthWrite:false,
+    depthTest:false,depthWrite:false,toneMapped:!!level.post,
     uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','center','radius','amount','steps'].map(k=>[k,{value:null}])),
     vertexShader:'varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader:`
@@ -70,6 +70,7 @@ export function compositor(renderer,level) {
       }
       void main() {
         vec3 x=texture2D(a,v).rgb,y=x;
+        if(kind==-1) y=vec3(x.r,texture2D(b,v).gb);
         if(kind==227 || kind==229) {
           vec3 blur=vec3(0.);
           for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++)
@@ -96,20 +97,80 @@ export function compositor(renderer,level) {
   const mesh=new T.Mesh(quad,mat)
   mesh.frustumCulled=false
   const rgb=u=>new T.Vector3(u>>16&255,u>>8&255,u&255).divideScalar(255)
-  function draw(scene,view,time) {
+  function draw(scene,view,time,frame) {
     const size=renderer.getDrawingBufferSize(new T.Vector2()),cache=new Map()
+    const [left,top,right,bottom]=frame?.window||[0,0,1,1]
+    const flags=frame?.flags??3
+    if(!level.post&&frame?.size===4&&!frame.stereo&&(flags&3)===3&&
+      !left&&!top&&right===1&&bottom===1) {
+      renderer.render(scene,view)
+      return renderer.info.render.triangles
+    }
     let count=0
-    function target(scale=1) {
+    function target(scale=1,dimensions) {
       if(count>=32) throw Error('Too many simultaneous image passes')
-      const t=targets[count]??=new T.WebGLRenderTarget(1,1,{type:T.HalfFloatType})
+      const t=targets[count]??=new T.WebGLRenderTarget(1,1,{type:renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType})
       count++
-      t.setSize(Math.max(1,Math.floor(size.x*scale)),Math.max(1,Math.floor(size.y*scale)))
+      if(dimensions) t.setSize(...dimensions)
+      else t.setSize(Math.max(1,Math.floor(size.x*scale)),Math.max(1,Math.floor(size.y*scale)))
       return t
     }
-    const src=target()
-    renderer.setRenderTarget(src)
-    renderer.render(scene,view)
-    const triangles=renderer.info.render.triangles
+    const sizes=[[1024,512],[512,256],[256,128],[Math.min(size.x,1024),Math.min(size.y,512)]]
+    let triangles=0
+    function renderEye(sign) {
+      const t=target(1,sizes[frame?.size])
+      const x=Math.floor(t.width*left),y=Math.floor(t.height*(1-bottom))
+      const w=Math.max(1,Math.round(t.width*(right-left))),h=Math.max(1,Math.round(t.height*(bottom-top)))
+      const moved=t.scissorTest&&!t.viewport.equals(new T.Vector4(x,y,w,h))
+      t.viewport.set(x,y,w,h)
+      t.scissor.copy(t.viewport)
+      t.scissorTest=true
+      const eye=sign?view.clone():view
+      if(sign) {
+        const {distance,focal}=frame.stereo
+        eye.translateX(sign*distance*.5)
+        eye.projectionMatrix.elements[8]+=sign*distance/focal
+        eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert()
+      }
+      const bg=scene.background,auto=renderer.autoClear
+      const clear=renderer.getClearColor(new T.Color()),alpha=renderer.getClearAlpha()
+      renderer.setRenderTarget(t)
+      try {
+        scene.background=null
+        renderer.autoClear=false
+        if(moved) {
+          renderer.setScissorTest(false)
+          renderer.setClearColor(0,1)
+          renderer.clear()
+          renderer.setScissorTest(true)
+        }
+        renderer.setClearColor(bg,1)
+        renderer.clear(!!(flags&1)||!!sign,!!(flags&2)||!!sign,false)
+        renderer.render(scene,eye)
+        triangles+=renderer.info.render.triangles
+      } finally {
+        if(moved) renderer.setScissorTest(false)
+        renderer.autoClear=auto
+        renderer.setClearColor(clear,alpha)
+        scene.background=bg
+        renderer.setRenderTarget(null)
+      }
+      return t
+    }
+    function copy(a,b,output) {
+      mat.uniforms.pixel.value=new T.Vector2()
+      mat.uniforms.center.value=new T.Vector2()
+      mat.uniforms.tint.value=new T.Vector3()
+      mat.uniforms.gain.value=new T.Vector3()
+      mat.uniforms.kind.value=b?-1:0
+      mat.uniforms.a.value=a.texture
+      mat.uniforms.b.value=(b||a).texture
+      mat.uniforms.c.value=a.texture
+      renderer.setRenderTarget(output)
+      renderer.render(mesh,camera)
+      return output
+    }
+    const src=frame?.stereo?copy(renderEye(-1),renderEye(1),target()):renderEye(0)
     function run(node) {
       if(!node) return src
       if(cache.has(node)) return cache.get(node)
@@ -131,7 +192,10 @@ export function compositor(renderer,level) {
       cache.set(node,output)
       return output
     }
-    try {run(level.post)} finally {renderer.setRenderTarget(null)}
+    try {
+      if(level.post) run(level.post)
+      else copy(src,null,null)
+    } finally {renderer.setRenderTarget(null)}
     return triangles
   }
   return {draw,dispose(){for(const t of targets)t.dispose();quad.dispose();mat.dispose()}}

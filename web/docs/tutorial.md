@@ -166,6 +166,42 @@ The slider displays a 60-second window when the preview uses **Time** or a sched
 
 The web expression editor supports linear, sine, cosine, pulse and ramp functions. Imported documents can contain more complex expressions and splines.
 
+### Set the starting view
+
+Open [Camera.k](examples/Camera.k). The camera starts six units from a ring of twelve glass rays, inside two much larger spheres. The spheres carry the blue sky and the purple mist. Press **Restart** to see the opening shot again.
+
+To give an existing demo a fixed starting view, add **SCENE / Camera** in an empty column. Set **Translate Z** to `-6` and click **Output**. This assumes that the sculpture is at the origin. At zero rotation the camera faces positive Z. Move it closer by changing Z to `-4`, or farther away by changing Z to `-8`. Save the project. When you reopen it, the camera determines the shot even if the surrounding sky is enormous.
+
+Press **Z** or click **Free Camera** to inspect the scene with the mouse. Press **Z** again to return to the authored shot. To keep a new position and orientation, select the camera operator and click **Use current view** before leaving Free Camera. This copies six values into the operator. Animation expressions still override the parameters that they drive.
+
+### Camera, Master Camera and Viewport
+
+| Operator | What it controls |
+|---|---|
+| **SCENE / Camera** | A position and orientation in the scene. A Transform below it moves the camera with the rest of that branch. |
+| **DEMO / Master Camera** | A shared camera and lens. Put it in a separate column. A Scene Camera takes over the position and rotation while retaining this lens. |
+| **IPP / Viewport** | The rendered image. It has its own camera by default. Set **Master cam → On** to use the shared camera. Place image effects below Viewport. |
+
+For a simple shot you can use **Viewport** alone. Place **SCENE / Add** directly below the scene branches and widen it to cover them. Place **IPP / Viewport** below Add. Leave **Master cam** off, set **Translate Z** to `-6` and set **Color** to `#10082e`. The clear color fills pixels where no geometry is visible.
+
+In **Camera.k** all three operators work together. On the Scene page the relevant connections are
+
+```text
+                                                    [ Camera ]
+[ Turn ] [ Ring ] [ Drift ] [ Swirl ]               [ Orbit  ]
+[                       Scene (Add)                          ]
+[                        Viewport                            ]
+
+[ Master Camera ]
+```
+
+**Orbit** is a **SCENE / Transform**. The camera sits at `0, 0, -6` above Orbit, so rotating Orbit moves the camera around the sculpture. Select Orbit and inspect its **Rotate Y** expression. The sine wave swings the camera through 0.065 turns on either side of center in a 20-second cycle. Rotating the Camera itself would pan from a stationary point.
+
+- **Zoom X/Y** control magnification. Start with equal values. Increasing both narrows the field of view. **Center X/Y** shift the projection without rotating the camera.
+- **Near Clip** and **Far Clip** bound the visible depth. Keep Far Clip beyond the sky spheres. **Near Fog** and **Far Fog** control the transition to **Fog Color** on materials that receive fog.
+- **Window** uses fractions of the image measured from the upper left. The full image goes from `0, 0` to `1, 1`. **Size → Screen** uses the display resolution. WebGL also supports offscreen sizes and red/cyan stereo.
+- Camera and lens parameters accept the same animation expressions as Transform. Use **Output** to include an independent Master Camera. Previewing a mesh alone still frames that mesh automatically.
+
 <a id="game"></a>
 ## 6. Build a collection game
 
@@ -210,6 +246,7 @@ The group tells you what kind of data you are editing. For example, **BITMAP / B
 | Mapping and material | UVProject, TransEx, Material, MatLink | Generate texture coordinates, transform a vertex attribute such as UVs or apply color and a bitmap. |
 | Scene assembly | Add, Transform, Multiply, Light, Delay | Collect branches, place them, repeat them, illuminate them or move them over time. |
 | Game and collision | Respawn, CollCube, AutoColl, Event, State, Monster | Set the starting view, define walkable space and obstacles, and add objectives and opponents. |
+| Demo cameras | Camera, Master Camera, Viewport | Set an opening shot, animate the camera and render the scene. |
 | Image effects (IPP) | Blur, Crashzoom, Sharpen, Color, Merge, Mask | Process a rendered frame. In imported projects, follow the inputs to find the source viewport. |
 | References | Store, Load | Read a named output from an embedded Werk document. |
 

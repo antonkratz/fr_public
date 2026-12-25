@@ -6,7 +6,7 @@ import {createGame,direction,tick,fire} from './game.js'
 import {pose,updateScripts,zoneOrigin} from './runtime.js'
 import {effects} from './effects.js'
 import {compositor,lampGlow} from './post.js'
-import {animate} from './animation.js'
+import {applyCamera,cameraPose,demoCamera} from './camera.js'
 import {softwareRenderer} from './software.js'
 import {introSequence,loadShot} from './intro.js'
 import {legacyMaterial,colorBytes,updateLights,lampPositions} from './lighting.js'
@@ -347,11 +347,18 @@ export function viewport(canvas,onFrame) {
   const overlay=document.createElement('canvas')
   overlay.style.cssText='position:absolute;inset:0;pointer-events:none;display:none'
   canvas.after(overlay)
-  function drawVolumes() {
-    const w=canvas.clientWidth,h=canvas.clientHeight
-    if(overlay.width!==w||overlay.height!==h) {overlay.width=w;overlay.height=h}
+  function drawVolumes(view) {
+    const width=canvas.clientWidth,height=canvas.clientHeight
+    if(overlay.width!==width||overlay.height!==height) {overlay.width=width;overlay.height=height}
     const ctx=overlay.getContext('2d')
-    ctx.clearRect(0,0,w,h)
+    ctx.clearRect(0,0,width,height)
+    const [x,y,right,bottom]=view?.window||[0,0,1,1]
+    const w=(right-x)*width,h=(bottom-y)*height
+    ctx.save()
+    ctx.translate(x*width,y*height)
+    ctx.beginPath()
+    ctx.rect(0,0,w,h)
+    ctx.clip()
     camera.updateMatrixWorld()
     const matrix=camera.matrixWorldInverse.clone().scale(new V(1,1,-1))
     const corners=Array.from({length:8},()=>new V())
@@ -384,6 +391,7 @@ export function viewport(canvas,onFrame) {
     layer('#ff6055',game.moving)
     layer('#ffe34a',game.zones)
     layer('#ca82ff',level.portals)
+    ctx.restore()
   }
   let stageNodes,collectibles,drawEffects,templates,material,post,caption,legacy,shadows,lamps,introMaterial
   function instance(items) {
@@ -407,7 +415,7 @@ export function viewport(canvas,onFrame) {
       obj.matrixWorldNeedsUpdate=true
     })
   }
-  let playing=false, clock=0, paused=false, last=0, dirty=true, bitmap=false
+  let freeCamera=false,playing=false, clock=0, paused=false, last=0, dirty=true, bitmap=false
   let sequence,intro
   function clearShot() {
     if(intro?.scene) disposeScene(intro.scene)
@@ -419,6 +427,7 @@ export function viewport(canvas,onFrame) {
   function disposeScene(scene) {
     const assets = new Set()
     scene.traverse(obj=>{
+      if(obj.shadow) assets.add(obj.shadow)
       if(obj.geometry) assets.add(obj.geometry)
       if(obj.material) {
         assets.add(obj.material)
@@ -445,11 +454,12 @@ export function viewport(canvas,onFrame) {
     sectorGroups=new Map()
     sequence=result.campaign&&!doc.custom&&introSequence(doc)
     legacy=!doc.custom&&(level.campaign||level.items.some(i=>i.slot))
-    post=gl&&(level.post?compositor(renderer,level):legacy?lampGlow(renderer):null)
+    const vp=level.viewport?.code===0xf0&&level.authoredView?level.viewport:null
+    post=gl&&(level.post||vp?compositor(renderer,level):legacy?lampGlow(renderer):null)
     if(!gl) level.skipped.add('Canvas 2D uses simplified lighting and omits postprocessing and particle effects')
     scene=new T.Scene()
     scene.background=new T.Color(0x111720)
-    scene.fog=new T.FogExp2(0x111720,.019)
+    scene.fog=vp?new T.Fog(0,16,4096):new T.FogExp2(0x111720,.019)
     world=new T.Group()
     world.scale.z=-1
     scene.add(world)
@@ -523,8 +533,16 @@ export function viewport(canvas,onFrame) {
 
       }
     }
+    const castShadows=!!(vp&&!(vp.u[1]&48)&&gl&&!legacy)
+    if(gl) renderer.shadowMap.enabled=castShadows
     for(let i=0;i<Math.min(legacy?4:software?3:5,lights.length);i++) {
       const light=new T.PointLight()
+      if(castShadows) {
+        light.castShadow=true
+        light.shadow.mapSize.set(256,256)
+        light.shadow.camera.near=.05
+        light.shadow.normalBias=.015
+      }
       pool.push(light)
       scene.add(light)
     }
@@ -533,6 +551,14 @@ export function viewport(canvas,onFrame) {
     rim.position.set(3,8,4)
     scene.add(torch)
     if(!legacy) scene.add(rim,new T.HemisphereLight(0xc7ddff,0xb07a6b,doc.custom?1.15:.95))
+    if(vp&&(vp.u[1]&48)) {
+      scene.traverse(obj=>{
+        const mat=obj.material
+        if(!mat?.isMeshPhongMaterial) return
+        mat.specular.setScalar(0)
+        if((vp.u[1]&48)===16) mat.normalScale.set(0,0)
+      })
+    }
     clock=0
     reset(result.spawns[0])
   }
@@ -543,7 +569,14 @@ export function viewport(canvas,onFrame) {
     playing=false
     camera.fov=70
     camera.near=.045
-    orbit.enabled=true
+    camera.scale.setScalar(1)
+    freeCamera=false
+    orbit.enabled=!level.authoredView
+    if(level.authoredView) {
+      applyCamera(camera,demoCamera(level,game))
+      dirty=true
+      return
+    }
     if(fit) {
       const box=new T.Box3().setFromObject(scene)
       if(box.isEmpty()) {
@@ -561,6 +594,24 @@ export function viewport(canvas,onFrame) {
     }
     orbit.update()
     dirty=true
+  }
+  function setFreeCamera(value) {
+    if(!level.authoredView||playing||intro) return
+    freeCamera=value
+    orbit.enabled=value
+    if(value) {
+      const forward=camera.getWorldDirection(new V())
+      const distance=-camera.position.dot(forward)
+      orbit.target.copy(camera.position).addScaledVector(forward,distance>.01?distance:5)
+      orbit.update()
+    }
+    dirty=true
+  }
+  function captureCamera(op) {
+    const node=game.nodes.find(n=>n.item.camera&&n.item.control===op)
+    const parent=node?.item.m.clone()
+    if(node?.parent) parent.premultiply(node.parent.m)
+    return cameraPose(camera,parent)
   }
   function play(spawn) {
     reset(spawn,false)
@@ -643,20 +694,18 @@ export function viewport(canvas,onFrame) {
     if(caption) caption.textContent=game.nodes.filter(n=>n.visible&&n.item.print).map(n=>
       n.item.control.text[0].replace(/%i(\d+)=(\d+)([^;]*);/g,(_,i,v,text)=>game.switches[i]===+v?text:'')
         .replace(/%\d*l;/g,game.health).replace(/%\d*W;/g,game.values[4])).join('\n')
-    const vp=level.viewport
-    if(vp?.code===0xf0 && !level.campaign) {
-      const f=animate(vp,[Array(4).fill(game.time)],level.splines)
-      const cam=game.nodes.find(n=>n.visible&&n.item.camera)
-      if(cam) {
-        camera.position.copy(flip(place(cam.m)))
-        camera.lookAt(camera.position.clone().add(flip(new V().setFromMatrixColumn(cam.m,2))))
-      } else {
-        camera.position.set(f[6],f[7],-f[8])
-        camera.rotation.set(-tau*f[3],-tau*f[4],tau*f[5],'ZYX')
+    const view=level.authoredView&&!playing?demoCamera(level,game):null
+    if(view) {
+      applyCamera(camera,view,freeCamera)
+      scene.background.setHex(view.color)
+      if(view.fog) {
+        scene.fog.color.setHex(view.fog.color)
+        scene.fog.near=view.fog.near
+        scene.fog.far=Math.max(view.fog.far,view.fog.near+.0001)
       }
-      camera.fov=360/Math.PI*Math.atan(1/(f[14]||1))
-      camera.near=f[10]||.045
-      scene.background.setHex(vp.u[2]&0xffffff)
+    } else {
+      camera.far=playing?85:2000
+      camera.updateProjectionMatrix()
     }
     for(const {obj,groups,index} of collectibles) {
       const z=game.zones[index]
@@ -679,8 +728,6 @@ export function viewport(canvas,onFrame) {
       sync(e.body,groups)
     })
     const eye=camera.position
-    camera.far=playing?85:2000
-    camera.updateProjectionMatrix()
     if(sectorGroups.size) {
       const visible=playing?visibleSectors(level,game,camera):null
       for(const [name,group] of sectorGroups) group.visible=!visible||visible.has(name)
@@ -702,7 +749,7 @@ export function viewport(canvas,onFrame) {
     torch.position.copy(eye)
     torch.intensity=legacy?(game.flash?1:0):game.flash?12:2.5
     rim.intensity=level.rooms.length ? .38 : 1.9
-    scene.fog.density=legacy?.004:playing?.022:.002
+    if(scene.fog.isFogExp2) scene.fog.density=legacy?.004:playing?.022:.002
     if(shadows) {
       // Keep the extruded caps inside the far plane for depth-fail stencil.
       camera.projectionMatrix.elements[10]=-1
@@ -710,10 +757,13 @@ export function viewport(canvas,onFrame) {
       shadows.draw(scene,camera,pool,lights)
       camera.updateProjectionMatrix()
     }
-    if(!post) renderer.render(scene,camera)
-    const triangles=post?post.draw(scene,camera,game.time):renderer.info.render.triangles
-    if(showVolumes&&!bitmap) drawVolumes()
-    onFrame({game,playing,clock,triangles,cpu:!gl})
+    if(!post) {
+      if(gl) renderer.render(scene,camera)
+      else renderer.render(scene,camera,view)
+    }
+    const triangles=post?post.draw(scene,camera,game.time,view):renderer.info.render.triangles
+    if(showVolumes&&!bitmap) drawVolumes(view)
+    onFrame({game,playing,clock,triangles,cpu:!gl,freeCamera})
   }
   function resizeViewport() {
     const {clientWidth:w,clientHeight:h}=canvas
@@ -753,7 +803,7 @@ export function viewport(canvas,onFrame) {
     game.yaw+=e.movementX*.0025
     game.pitch=Math.max(-1.52,Math.min(1.52,game.pitch-e.movementY*.0025))
   })
-  return {show,play,stop,reset,startIntro,get hasIntro(){return !!sequence},get playing(){return playing},
+  return {show,play,stop,reset,startIntro,captureCamera,setFreeCamera,get freeCamera(){return freeCamera},get hasIntro(){return !!sequence},get playing(){return playing},
     pause(value){paused=value;dirty=true},seek(t){clock=t;dirty=true},
     volumes(value){showVolumes=value;dirty=true},
     wire(value){world.traverse(obj=>{if(obj.material)obj.material.wireframe=value});dirty=true}}

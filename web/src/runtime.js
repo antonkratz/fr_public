@@ -125,6 +125,7 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
         if(game.press==='ArrowDown' && u[2]&1) game.switches[u[0]]++
         game.switches[u[0]]=(game.switches[u[0]]+u[1])%(u[1]||1)
         break
+      case 0x0f: node.lens=f;break
       case 0xc0: case 0xc3: case 0xc6: m.multiply(srt(f));break
       case 0xc5: {
         const a=[1,1,1,0,0,0,0,0,0],r=k=>hash(item.index,k,u[2])*2-1

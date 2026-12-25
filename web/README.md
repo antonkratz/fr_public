@@ -58,7 +58,8 @@ The lower pane is an operator page. Each block takes inputs from overlapping blo
 - Middle-drag to pan a page. **Compact** switches between the original cell sizes. In the preview, drag to orbit, right-drag to pan and scroll to zoom.
 - **Save** downloads the edited document. For imported files, **Use in new project** embeds the current .k document as a library in a JSON composition. Select named outputs with **Load → Library**.
 - **New** offers Blank, Game, Passage and Demo. Connect a bitmap to **Material** through Texture 1. Place **MatLink** under a mesh and select the named material. Use **Transform → Animation** to drive a parameter with an expression. **Delay** can supply a local clock from a switch.
-- The coordinates use positive Y up and positive Z forward. Rotations use turns. **CollCube** mode 0 defines a navigable room and mode 1 defines a solid obstacle. **AutoColl** derives a bounding box from its input. **Respawn** supplies the camera position and direction. Mode 2 zones link **Item Event** and **Collect Event**. **If** and **State** define the objective. **Monster** uses its first input as its model.
+- To save a demo viewpoint, add **SCENE → Camera** in an empty column, set **Translate Z** to `-6` and click **Output**. **Free Camera** (Z) temporarily enables orbit controls. See [Camera.k](docs/examples/Camera.k) and [the camera tutorial](docs/tutorial.md#set-the-starting-view) for animated shots, Master Camera and Viewport.
+- The coordinates use positive Y up and positive Z forward. Rotations use turns. **CollCube** mode 0 defines a navigable room and mode 1 defines a solid obstacle. **AutoColl** derives a bounding box from its input. **Respawn** sets the player’s starting position and direction in a game. Mode 2 zones link **Item Event** and **Collect Event**. **If** and **State** define the objective. **Monster** uses its first input as its model.
 
 ## Scope
 

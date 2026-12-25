@@ -53,7 +53,8 @@ export function softwareRenderer(canvas) {
   const info={render:{triangles:0}}
   const frustum=new T.Frustum(),matrix=new T.Matrix4(),normal=new T.Matrix3()
   const pos=new T.Vector3(),dir=new T.Vector3(),lights=[]
-  let width,height,buffer,depth,ratio=1,near,far,fx,fy,fog
+  let width,height,buffer,depth,ratio=1,near,far,fx,fy,cx,cy,fog,fogRGB
+  let left,top,right,bottom
   let mirrored=false
   let vertices=new Float32Array(0)
   const clip=new Float32Array(4*stride)
@@ -69,15 +70,15 @@ export function softwareRenderer(canvas) {
   // interpolation stays perspective correct across large wall triangles.
   function project(a,i) {
     const q=1/a[i+2]
-    a[i]=width*.5+a[i]*fx*q
-    a[i+1]=height*.5-a[i+1]*fy*q
+    a[i]=cx+a[i]*fx*q
+    a[i+1]=cy-a[i+1]*fy*q
     a[i+2]=q
     for(let k=3;k<stride;k++) a[i+k]*=q
   }
   function triangle(a,i,j,k,mat) {
     const x=a[i],y=a[i+1],bx=a[j],by=a[j+1],cx=a[k],cy=a[k+1]
-    const x0=Math.max(0,Math.ceil(Math.min(x,bx,cx)-.5)),x1=Math.min(width-1,Math.floor(Math.max(x,bx,cx)-.5))
-    const y0=Math.max(0,Math.ceil(Math.min(y,by,cy)-.5)),y1=Math.min(height-1,Math.floor(Math.max(y,by,cy)-.5))
+    const x0=Math.max(left,Math.ceil(Math.min(x,bx,cx)-.5)),x1=Math.min(right-1,Math.floor(Math.max(x,bx,cx)-.5))
+    const y0=Math.max(top,Math.ceil(Math.min(y,by,cy)-.5)),y1=Math.min(bottom-1,Math.floor(Math.max(y,by,cy)-.5))
     if(x0>x1||y0>y1) return
     const area=(bx-x)*(cy-y)-(by-y)*(cx-x)
     if(Math.abs(area)<1e-6) return
@@ -129,12 +130,13 @@ export function softwareRenderer(canvas) {
           const y=coord((u*a[i+9]+v*a[j+9]+w*a[k+9])*maskScale*z,mask.width,limit)
           weight=mask.data[4*(y*mask.width+x)+3]/255
         }
-        const fade=mat.fog?Math.exp(-fog*fog*z*z):1
+        const fade=!mat.fog||!fog?1:fog.isFog?1-T.MathUtils.smoothstep(z,fog.near,fog.far):
+          Math.exp(-fog.density*fog.density*z*z)
         for(let c=0;c<3;c++) {
           const light=(u*a[i+5+c]+v*a[j+5+c]+w*a[k+5+c])*z
           const value=tex?tex[t+c]:255
           const lit=mat.userData.legacyLighting?value*light:mat.toneMapped?encode(linear[value]*light):value
-          const src=Math.min(255,lit*weight*fade+(17+7*c)*(1-fade))
+          const src=Math.min(255,lit*weight*fade+fogRGB[c]*(1-fade))
           out[4*p+c]=mode?blend(mode,src,out[4*p+c],alpha):src
         }
       }
@@ -161,20 +163,33 @@ export function softwareRenderer(canvas) {
     if(count===4*stride) triangle(clip,0,2*stride,3*stride,mat)
   }
 
-  function render(scene,camera) {
+  function render(scene,camera,view) {
     scene.updateMatrixWorld()
     camera.updateMatrixWorld()
     near=camera.near
     far=camera.far
-    fx=width*.5*camera.projectionMatrix.elements[0]
-    fy=height*.5*camera.projectionMatrix.elements[5]
-    fog=scene.fog?.density||0
+    const rect=view?.window||[0,0,1,1],p=camera.projectionMatrix.elements
+    left=Math.floor(rect[0]*width)
+    top=Math.floor(rect[1]*height)
+    right=Math.ceil(rect[2]*width)
+    bottom=Math.ceil(rect[3]*height)
+    fx=(right-left)*.5*p[0]
+    fy=(bottom-top)*.5*p[5]
+    cx=left+(right-left)*.5*(1-p[8])
+    cy=top+(bottom-top)*.5*(1+p[9])
+    fog=scene.fog
+    const color=fog?.color.getHex()||0
+    fogRGB=[color>>16,color>>8&255,color&255]
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
-    depth.fill(0)
+    const flags=view?.flags??3
+    if(flags&2) depth.fill(0)
     info.render.triangles=0
     const bg=scene.background.getHex(),out=buffer.data
-    for(let p=0;p<out.length;p+=4) {
-      out[p]=bg>>16;out[p+1]=bg>>8&255;out[p+2]=bg&255;out[p+3]=255
+    for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+      const i=4*(y*width+x),inside=x>=left&&x<right&&y>=top&&y<bottom
+      if(inside&&!(flags&1)) continue
+      const rgb=inside?bg:0
+      out[i]=rgb>>16;out[i+1]=rgb>>8&255;out[i+2]=rgb&255;out[i+3]=255
     }
     lights.length=0
     scene.traverseVisible(obj=>{

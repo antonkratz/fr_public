@@ -45,7 +45,7 @@ $('music').onclick=async()=>{
 const info = op=>classes[op.code]||{group:'OTHER',name:'0x'+op.code.toString(16),types:'',labels:[]}
 function operatorMenu(select) {
   option(select,'＋ Add operator','')
-  const groups=new Map(['ANY','SCENE','MESH','MATERIAL','BITMAP','EFFECT','IPP'].map(name=>[name,[]]))
+  const groups=new Map(['ANY','DEMO','SCENE','MESH','MATERIAL','BITMAP','EFFECT','IPP'].map(name=>[name,[]]))
   for(const code of defaults.keys()) {
     const {group}=classes[code]
     if(!groups.has(group)) groups.set(group,[])
@@ -72,7 +72,7 @@ function error(e) {
   $('loading').hidden=true
   console.error(e)
 }
-function frame({game,playing,clock,triangles,cpu,intro}) {
+function frame({game,playing,clock,triangles,cpu,intro,freeCamera}) {
   for(const {id,volume} of game.sounds.splice(0)) if(playing&&clips.has(id)) {
     const source=context.createBufferSource(),gain=context.createGain()
     source.buffer=clips.get(id)
@@ -82,13 +82,17 @@ function frame({game,playing,clock,triangles,cpu,intro}) {
   }
   document.body.classList.toggle('playing',playing)
   document.body.classList.toggle('hurt',playing && game.hurt>0)
-  $('play').textContent=playing?'■ Stop':'▶ Play'
+  const demo=result.authoredView&&!result.spawns.length
+  $('play').textContent=playing?'■ Stop':demo?'↻ Restart':'▶ Play'
+  $('freeCamera').hidden=!result.authoredView||playing||!!intro
+  $('freeCamera').classList.toggle('active',!!freeCamera)
   $('credits').textContent=intro?.text||''
   $('credits').style.opacity=intro?.opacity||0
   $('overlay').hidden=!!intro
   $('stats').textContent=triangles.toLocaleString('en-US')+' triangles'+(cpu?' · CPU':'')
   $('stats').title=cpu?'Canvas 2D fallback. Enable WebGL 2 for full rendering.':'WebGL 2'
   $('hint').textContent=intro?'Press Enter or click to play':
+    result.authoredView&&!freeCamera&&!playing?'Demo camera · Z for Free Camera':
     playing?'WASD move · Mouse or arrows look · Click or F fire · E use · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
   $('hud').hidden=!playing
   if(playing) $('hud').textContent=game.ended?game.ended+' · R to restart':
@@ -103,6 +107,7 @@ function frame({game,playing,clock,triangles,cpu,intro}) {
 }
 function render(op=output) {
   try {
+    if(doc.custom&&(op.code===0xc6||op.code===0x0f)) op=output
     const preview=info(op).group==='MATERIAL' || (op!==doc.root && isBitmap(op))
     const next=compile(doc,preview?null:op)
     view.stop()
@@ -121,7 +126,7 @@ function render(op=output) {
     $('play').disabled=!!preview
     $('intro').hidden=!view.hasIntro
     $('report').textContent='Compatibility · '+next.skipped.size+' skipped'
-    if(!preview && !next.rooms.length && !next.solids.length && !next.portals.length && !next.items.some(i=>i.geo||i.enemy||i.control||i.visual||i.emitter)) {
+    if(!preview && !next.authoredView && !next.rooms.length && !next.solids.length && !next.portals.length && !next.items.some(i=>i.geo||i.enemy||i.control||i.visual||i.emitter)) {
       $('message').textContent=doc.ops.length?'No visible geometry in this output':'Use Add operator to start'
       $('message').hidden=false
     }
@@ -192,7 +197,7 @@ function animationPanel(panel,op) {
     element('button','Remove',buttons,()=>update(true))
   }
   const free=parameters.map((name,i)=>{
-    if(op.code===0xcd&&i!==7 || outputs.some(a=>a.param===i)) return ''
+    if(!isFloat(info(op).types[i])||op.code===0xcd&&i!==7 || outputs.some(a=>a.param===i)) return ''
     return name
   })
   if(free.some(Boolean)) {
@@ -203,6 +208,38 @@ function animationPanel(panel,op) {
       node.program.push(...expression(+target.value,1))
     }))
   }
+}
+
+function viewportPanel(panel,op,change,field) {
+  function choice(title,word,shift,mask,options) {
+    const picker=element('select',undefined,element('label',title,panel))
+    picker.setAttribute('aria-label',title)
+    options.forEach((name,i)=>option(picker,name,i))
+    picker.value=op.u[word]>>shift&mask
+    picker.onchange=()=>change(word,((op.u[word]&~(mask<<shift))|(+picker.value<<shift))>>>0)
+  }
+  const toggle=(title,shift)=>choice(title,1,shift,1,['Off','On'])
+  const flags=op.u[1]
+  choice('Size',0,0,7,['Large','Medium','Small','Full','Screen'])
+  toggle('Clear color',0)
+  toggle('Clear Z-buffer',1)
+  field(2)
+  choice('Lighting',1,4,3,['Shadows','Simple','No specular'])
+  element('h4','Camera',panel)
+  toggle('Master cam',2)
+  choice('View',1,8,3,['Normal','2D billboard','3D billboard'])
+  choice('Aspect',1,12,1,['Screen','Render target'])
+  if(!(flags&4)&&!(flags&0x300)) for(let i=3;i<6;i++) field(i)
+  if(flags&0x300) field(8)
+  else if(!(flags&4)) for(let i=6;i<=8;i++) field(i)
+  if(!(flags&4)||(flags&0x300)) for(let i=9;i<=14;i++) field(i)
+  else element('p','Uses the shared camera. Master Camera sets the lens. Scene Camera sets the pose.',panel)
+  element('h4','Fog',panel)
+  for(let i=15;i<=17;i++) field(i)
+  element('h4','Window',panel)
+  for(let i=20;i<=23;i++) field(i)
+  toggle('Stereo 3D',6)
+  if(flags&64) {field(18);field(19)}
 }
 
 const material20Slots=['Main','Detail 1','Detail 2','Alpha Map','Bump','Detail Bump','Envi']
@@ -336,7 +373,18 @@ function select(op,navigate=false) {
   const actions=row(panel)
   element('button','Preview',actions,()=>render(op))
   const model=doc.custom
+  const cameraOp=[0x0f,0xc6,0xf0].includes(op.code)
   if(model) {
+    if(cameraOp&&!(op.code===0xf0&&op.u[1]&0x304)) {
+      element('button','Use current view',actions,()=>{
+        const values=view.captureCamera(op)
+        edit(p=>{
+          const node=p.nodes[op.id]
+          node.values=Array.from(op.u,(x,i)=>isFloat(meta.types[i])?op.f[i]:x)
+          node.values.splice(op.code===0x0f?0:3,6,...values)
+        })
+      }).title='Copy the current rotation and position. Animated fields still follow their expressions.'
+    }
     const field=element('input',undefined,row(panel))
     field.value=op.name
     field.setAttribute('aria-label','Operator name')
@@ -427,8 +475,10 @@ function select(op,navigate=false) {
     if(expanded) panel.querySelector('details').open=true
     panel.scrollTop=scroll
   }
-  if(op.code===0xd0||op.code===0xd3) materialPanel(panel,op,change,parameter)
+  if(op.code===0xf0) viewportPanel(panel,op,change,parameter)
+  else if(op.code===0xd0||op.code===0xd3) materialPanel(panel,op,change,parameter)
   else for(let i=0;i<op.u.length;i++) parameter(i)
+  if(model&&cameraOp) animationPanel(panel,op)
   function parameter(i,parent=panel) {
     const type=op.code===0xd0&&[52,53].includes(i)?'c':meta.types[i]
     if(type==='-') return
@@ -519,7 +569,15 @@ function load(name,data,store) {
 function play() {view.play(result.spawns[+$('spawn').value])}
 function intro() {view.startIntro(result.spawns[+$('spawn').value])}
 $('intro').onclick=intro
-$('play').onclick=()=>view.playing?view.stop():play()
+$('freeCamera').onclick=()=>view.setFreeCamera(!view.freeCamera)
+$('play').onclick=()=>{
+  if(result.authoredView&&!result.spawns.length) {
+    view.setFreeCamera(false)
+    view.seek(0)
+    pausePreview(false)
+  } else if(view.playing) view.stop()
+  else play()
+}
 $('spawn').onchange=()=>view.playing?play():view.reset(result.spawns[+$('spawn').value])
 $('volumes').onclick=()=>view.volumes($('volumes').classList.toggle('active'))
 $('wire').onclick=()=>view.wire($('wire').classList.toggle('active'))
@@ -637,6 +695,8 @@ window.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyZ') {e.preventDefault();$('undo').click()}
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyS') {e.preventDefault();$('save').click()}
   if(e.code==='KeyR' && view.playing) play()
+  if(e.code==='KeyZ'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.repeat&&!$('freeCamera').hidden)
+    $('freeCamera').click()
 })
 const files=JSON.parse($('files')?.textContent||'{}')
 async function fetchData(path,type='json') {

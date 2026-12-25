@@ -217,7 +217,11 @@ export function compile(doc,root) {
       case 0xe2: case 0xe3: case 0xe4: case 0xe5: case 0xe6: case 0xe7: case 0xe8:
         post=pipeline(op)
         return viewport?visit(viewport):[]
-      case 0xf0: viewport=op;return all()
+      case 0xf0:
+        if(viewport&&viewport!==op) skipped.add('Multiple viewport sources')
+        viewport=op
+        return all()
+      case 0x0f: return [part({control:op,masterCamera:true})]
       case 8: {
         const items=first()
         // Portals have a delay on their aperture, not on the adjoining sector.
@@ -230,7 +234,7 @@ export function compile(doc,root) {
       case 20: return [...all(),part({splash:op})]
       case 0x63: return [part({emitter:op})]
       case 0x64: return [part({system:op})]
-      case 0xc6: return [part({control:op,camera:true,children:all()})]
+      case 0xc6: return [part({control:op,camera:true})]
       case 0xc5: {
         const children=first()
         if(u[1]>4096) throw Error('Particle limit')
@@ -414,6 +418,7 @@ export function compile(doc,root) {
   spawns.sort((a,b)=>a.zone-b.zone)
   const previewTime=!campaign&&!settings&&!spawns.length&&usesPreviewTime(items,source.timeline,used)
   const win=campaign?source.ops.find(o=>o.code===9 && o.u[0]===2 && o.inputs[0]?.code===11 && o.inputs[0].u[1]===4):null
-  return {items,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,previewTime,
+  const authoredView=!campaign&&(viewport?.code===0xf0||[...used].some(o=>o.code===0xc6||o.code===0x0f))
+  return {authoredView,items,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,previewTime,
     viewport,post,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
 }
