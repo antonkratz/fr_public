@@ -17,34 +17,121 @@ const flip = v => new V(v.x,v.y,-v.z)
 const place = m => new V().setFromMatrixPosition(m)
 const tau = Math.PI*2
 
-function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
+// Only unlit passes use the blend mode saved in Base Flags.
+const blends=[null,
+  [T.SrcAlphaFactor,T.OneMinusSrcAlphaFactor],
+  [T.OneFactor,T.OneFactor],
+  [T.ZeroFactor,T.SrcColorFactor],
+  [T.DstColorFactor,T.SrcColorFactor],
+  [T.OneFactor,T.OneMinusSrcColorFactor],
+  [T.OneFactor,T.OneFactor,T.ReverseSubtractEquation],
+  [T.OneMinusDstColorFactor,T.OneMinusSrcColorFactor]
+]
+function blend(mat,mode) {
+  if(!blends[mode]) return
+  mat.transparent=true
+  mat.blending=T.CustomBlending
+  ;[mat.blendSrc,mat.blendDst,mat.blendEquation=T.AddEquation]=blends[mode]
+  mat.userData.blend=mode
+}
+
+// Generate coordinates in camera space as in material11.vsh.
+function environment(mat,mode) {
+  mat.userData.envi=mode
+  mat.customProgramCacheKey=()=>'werk-envi-'+mode
+  mat.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`
+      #include <uv_vertex>
+      vec3 werkDir=normalize(normalMatrix*normal);
+      ${mode===2?'werkDir=reflect(normalize((modelViewMatrix*vec4(position,1.)).xyz),werkDir);':''}
+      vMapUv=(mapTransform*vec3(.5+vec2(.5,-.5)*werkDir.xy,1.)).xy;
+    `)
+    if(mat.alphaMap) shader.fragmentShader=shader.fragmentShader.replace('#include <alphamap_fragment>',`
+      diffuseColor.rgb*=texture2D(alphaMap,vAlphaMapUv).a;
+    `)
+  }
+}
+
+// Material 2.0 has fixed slots instead of user-selected combiner steps.
+// Translate the shared passes for rendering only. Preserve the 38 original
+// words, seven links and optional stacked bitmap inputs in the document.
+function material20(op,stores) {
+  const u=new Uint32Array(64),f=new Float32Array(u.buffer),flags=op.u[0]
+  const bitmaps=[8,9,10,11,16,17,18].map((word,slot)=>{
+    const settings=op.u[word],input=op.inputs[(settings>>24&3)-1]
+    const filter=[0,1,5,2,3][settings&7]??2
+    u[slot<4?4+slot:52+slot]=(settings&0xfff8)|filter
+    f[slot<4?24+slot:56+slot]=op.f[word+4]
+    return input||stores.get(op.links[slot])
+  })
+  u[9]=0x10
+  u[28]=0xffffffff
+  u[11]=0x40
+  for(const [slot,word] of [[1,12],[2,17]])
+    u[word]=([4,5,6,2,8][op.u[8+slot]>>16&15]??4)<<4
+  u.set(op.u.subarray(24,38),34)
+  u[48]=10|(flags&16?4:0)|(flags&1?512:0)|(flags&128?8192:0)|
+    (bitmaps[3]?1024:0)|(bitmaps[6]?16:0)|(op.u[18]&65536?0:256)
+  f[51]=op.f[3]
+  u[52]=op.u[1]
+  return {code:0xd0,u,f,bitmaps,links:op.links,alphaSource:7,specular:op.u[2],intensity:flags&64?2:1}
+}
+
+export function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
   const stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
   const size=128
   const read = bitmapReader(doc,size,report)
   const cache = new Map()
-  function texture(data,width,repeat,space) {
+  function texture(data,width,repeat,space,flags=2) {
     const map=new T.DataTexture(data,width,width)
-    map.wrapS=map.wrapT=T.RepeatWrapping
-    map.magFilter=T.LinearFilter
-    map.minFilter=T.LinearMipmapLinearFilter
-    map.generateMipmaps=true
+    const filter=flags&7
+    map.wrapS=map.wrapT=flags&256?T.ClampToEdgeWrapping:T.RepeatWrapping
+    map.magFilter=filter===0||filter===4?T.NearestFilter:T.LinearFilter
+    map.minFilter=[T.NearestFilter,T.LinearFilter,T.LinearMipmapLinearFilter,T.LinearMipmapLinearFilter,
+      T.NearestMipmapNearestFilter,T.LinearMipmapNearestFilter][filter]??T.LinearFilter
+    map.generateMipmaps=filter>=2
+    if(filter===3) map.anisotropy=4
     map.repeat.setScalar(repeat)
     map.colorSpace=space
     map.needsUpdate=true
     return map
   }
-  return key=>{
+  // Material accepts a preceding material. Add Material concatenates the
+  // passes from every overlapping input in the page's left-to-right order.
+  const passCache=new Map()
+  function passes(key) {
+    if(passCache.has(key)) return passCache.get(key)
+    const result=[],path=new Set()
+    let visits=0
+    function visit(op) {
+      if(!op||path.has(op)) return
+      if(path.size>=128||++visits>4096) throw Error('Excessive material graph')
+      path.add(op)
+      if(op.code===1) visit(op.store||stores.get(op.links[0])||op.inputs[0])
+      else if(op.code===0xd1) op.inputs.forEach(visit)
+      else if(op.code===0xd0||op.code===0xd3) {
+        if(op.code===0xd0) visit(op.inputs[0])
+        result.push(surface(op))
+      } else if(op.code===2||op.code===3) visit(op.inputs[0])
+      path.delete(op)
+    }
+    visit(typeof key==='object'?key:stores.get(key))
+    if(!result.length) result.push(surface(null,key))
+    passCache.set(key,result)
+    return result
+  }
+  return Object.assign(key=>passes(key)[0],{passes})
+  function surface(op,key=op) {
     if(cache.has(key)) return cache.get(key)
-    let op=stores.get(key)
-    for(let i=0;i<20 && op && op.code!==0xd0;i++)
-      op = op.code===1?op.store||stores.get(op.links[0]):op.inputs[0]
+    if(op?.code===0xd3) op=material20(op,stores)
     const tex=op?.code===0xd0&&materialMap(op,stores,read,size)
     // The title's letter planes use separate distorted glyphs as cutout masks.
     const letter=tex&&tex.width===size&&op.links[0]?.match(/^[rt]\.kkrieger\.([krieg]2?)(?:back01)?$/)
     const glyph=letter&&stores.get('r.kkrieger.'+letter[1])
     const werk=legacy&&op?.code===0xd0&&!glyph
     const flags=op?.u[48]||0
-    const glow = !werk&&key?.includes('glow')?1.5:0
+    const multi=!!(flags&0x1e)
+    const glow = !tex&&!legacy&&typeof key==='string'&&key.includes('glow')?1.5:0
     const color = new T.Color(glow?0xffbb79:tex?0xffffff:0x87909c)
     const mat = new T.MeshPhongMaterial({color,side:T.DoubleSide,shininess:24,specular:0x262320,
       emissive:color,emissiveIntensity:glow})
@@ -60,30 +147,83 @@ function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
         mat.alphaTest=.45
         mat.emissiveIntensity=1.25
       }
-      mat.map=texture(tex.data,tex.width,tex.repeat,werk?T.NoColorSpace:T.SRGBColorSpace)
-      const normal=stores.get(op.links[4])
-      if(normal) {
-        const scale=werk&&(op.u[56]&0x3000)===0x1000?op.f[60]:1
-        mat.normalMap=texture(read(normal),size,scale,T.NoColorSpace)
+      mat.map=texture(tex.data,tex.width,tex.repeat,werk&&multi?T.NoColorSpace:T.SRGBColorSpace,tex.flags)
+      mat.userData.renderPass=op.u[49]
+      if(!glyph&&!multi) {
+        const base=op.u[0]
+        const unlit=new T.MeshBasicMaterial({map:mat.map,toneMapped:false,fog:!!(base&64),
+          side:base&2?T.DoubleSide:base&4?T.BackSide:T.FrontSide,
+          depthWrite:!!(base&256),depthFunc:base&512?T.LessEqualDepth:T.AlwaysDepth,
+          alphaTest:base&1?129/255:0})
+        unlit.userData.renderPass=op.u[49]
+        blend(unlit,base>>12&15)
+        if(tex.envi) environment(unlit,tex.envi)
+        cache.set(key,unlit)
+        return unlit
+      }
+      if(!glyph) {
+        if(!legacy&&!(op.u[0]&2)) mat.side=T.FrontSide
+        if(flags&0x400) mat.alphaTest=129/255
+        mat.specular.setScalar(flags&0x200?(op.u[52]>>>24)/255:0)
+        if(op.specular!==undefined&&(flags&512)) mat.specular.setHex(op.specular&0xffffff)
+        mat.shininess=Math.max(1,op.f[51]||32)
+        mat.userData.castShadow=!!(flags&4)
+        const envi=(flags&16)&&(op.bitmaps?.[6]||stores.get(op.links[6]))
+        if(envi) {
+          const scale=(op.u[58]&0x3000)===0x1000?op.f[62]:1
+          const map=texture(read(envi),size,scale,T.SRGBColorSpace,op.u[58])
+          const pass=new T.MeshBasicMaterial({map,side:mat.side,depthWrite:false,depthFunc:T.EqualDepth,
+            toneMapped:false,fog:false,transparent:true,forceSinglePass:true})
+          pass.userData.renderPass=op.u[49]
+          if(!(flags&0x8000)) blend(pass,2)
+          if((flags&0x4000)&&stores.has(op.links[0])) {
+            const scale=(op.u[4]&0x3000)===0x1000?op.f[24]:1
+            pass.alphaMap=texture(read(stores.get(op.links[0])),size,scale,T.NoColorSpace,op.u[4])
+          }
+          environment(pass,flags&256?1:2)
+          mat.enviPass=pass
+        }
+      }
+      const normal=op.bitmaps?.[4]||stores.get(op.links[4]),detail=op.bitmaps?.[5]
+      if(normal||detail) {
+        const index=normal?56:57
+        const scale=(op.u[index]&0x3000)===0x1000?op.f[index+4]:1
+        let pixels=read(normal||detail)
+        if(normal&&detail) {
+          const other=read(detail),ratio=(op.u[57]&0x3000)===0x1000?op.f[61]/(scale||1):1
+          pixels=pixels.slice()
+          for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+            const i=4*(y*size+x),j=4*((Math.floor(y*ratio)&(size-1))*size+(Math.floor(x*ratio)&(size-1)))
+            for(let c=0;c<3;c++) pixels[i+c]=(pixels[i+c]+other[j+c])/2
+          }
+        }
+        mat.normalMap=texture(pixels,size,scale,T.NoColorSpace,op.u[index])
         mat.normalScale.set(.65,.65)
+        if((flags&0x2200)===0x2200) {
+          // Werk stores specular strength in the bump texture's alpha.
+          const spec=pixels.slice()
+          for(let i=0;i<spec.length;i+=4) spec[i]=spec[i+3]
+          mat.specularMap=texture(spec,size,scale,T.NoColorSpace,op.u[index])
+        }
       }
       if(glow||glyph) mat.emissiveMap=mat.map
     }
-    if(!legacy && op?.code===0xd0) {
+    if(!legacy && tex && !glyph) {
       if(flags&2) {
-        mat.color.setHex(op.u[52]&0xffffff)
-        mat.shininess=op.f[51]||32
+        mat.color.setHex(op.u[52]&0xffffff).multiplyScalar(op.intensity||1)
+        mat.emissive.setHex(op.u[53]&0xffffff)
+        mat.emissiveIntensity=1
+        mat.emissiveMap=mat.map
       } else {
-        const unlit=new T.MeshBasicMaterial({map:mat.map,side:mat.side})
-        cache.set(key,unlit)
-        return unlit
+        const plain=new T.MeshBasicMaterial({map:mat.map,side:mat.side,alphaTest:mat.alphaTest,toneMapped:false})
+        plain.userData=mat.userData
+        plain.enviPass=mat.enviPass
+        cache.set(key,plain)
+        return plain
       }
     }
     if(werk) {
       const lit=!!(flags&2)&&!(flags&0x8000)
-      mat.specular.setScalar(flags&0x200?(op.u[52]>>>24)/255:0)
-      mat.shininess=Math.max(1,op.f[51]||32)
-      mat.userData.castShadow=!!(flags&4)
       legacyMaterial(mat,colorBytes(op.u[53]),lit,colorBytes(op.u[52]),true,shadows?.uniforms,lamps?.positions)
     }
     cache.set(key,mat)
@@ -94,9 +234,8 @@ function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
 // Batch by material and spatial cell so that distant rooms can be culled.
 function batches(items,material) {
   const group = new T.Group(), sets = new Map()
-  for (const {geo,m,material:key,shadow,flat} of items) if(geo) {
+  for (const {geo,m,material:key,shadow,flat} of items) if(geo) for(const mat of material.passes(key)) {
     const cell = place(m).divideScalar(24).floor().toArray().join()
-    const mat = material(key)
     const colors=!!geo.attributes.color
     const id = [mat.id,cell,Object.keys(geo.attributes).sort().join(),shadow,!!flat].join('@')
     if (!sets.has(id)) {
@@ -104,6 +243,7 @@ function batches(items,material) {
       // three.js does not copy shader callbacks when cloning a material.
       surface.onBeforeCompile=mat.onBeforeCompile
       surface.customProgramCacheKey=mat.customProgramCacheKey
+      surface.enviPass=mat.enviPass
       sets.set(id,{mat:surface,parts:[],shadow})
     }
     const part=geo.clone().applyMatrix4(m)
@@ -115,8 +255,16 @@ function batches(items,material) {
     sets.get(id).parts.push(part)
   }
   for(const {mat,parts,shadow} of sets.values()) {
-    const merged = parts.length===1?parts[0]:mergeGeometries(parts)
-    if(merged) group.add(Object.assign(new T.Mesh(merged,mat),{castShadow:shadow!==false&&!!mat.userData.castShadow,receiveShadow:true}))
+    // Keep transparent meshes separate so that the renderer can sort them.
+    const geometries=mat.transparent||parts.length===1?parts:[mergeGeometries(parts)]
+    for(const geo of geometries) if(geo) {
+      const mesh=new T.Mesh(geo,mat)
+      mesh.renderOrder=mat.userData.renderPass||0
+      mesh.castShadow=shadow!==false&&!!mat.userData.castShadow
+      mesh.receiveShadow=true
+      group.add(mesh)
+      if(mat.enviPass) group.add(Object.assign(new T.Mesh(geo,mat.enviPass),{renderOrder:mesh.renderOrder}))
+    }
   }
   return group
 }
@@ -275,6 +423,8 @@ export function viewport(canvas,onFrame) {
       if(obj.material) {
         assets.add(obj.material)
         if(obj.material.map) assets.add(obj.material.map)
+        if(obj.material.specularMap) assets.add(obj.material.specularMap)
+        if(obj.material.alphaMap) assets.add(obj.material.alphaMap)
         if(obj.material.normalMap) assets.add(obj.material.normalMap)
       }
     })
@@ -326,7 +476,23 @@ export function viewport(canvas,onFrame) {
       collectibles.push({index,obj,groups:makeGroups(z.nodes,obj)})
     }
     drawEffects=effects(world,level,instance,makeGroups,sync)
-    if(preview) {
+    if([0xd0,0xd1,0xd3].includes(preview?.code)) {
+      // Keep the checkerboard behind the sample as the camera orbits.
+      const grid=new Uint8Array([58,68,80,255,115,128,143,255,115,128,143,255,58,68,80,255])
+      const map=new T.DataTexture(grid,2,2)
+      map.colorSpace=T.SRGBColorSpace
+      map.wrapS=map.wrapT=T.RepeatWrapping
+      map.repeat.setScalar(16)
+      map.needsUpdate=true
+      const backdrop=new T.Mesh(new T.SphereGeometry(3,48,32),
+        new T.MeshBasicMaterial({map,side:T.BackSide,toneMapped:false,fog:false}))
+      const sample=new T.SphereGeometry(.82,64,40)
+      scene.add(backdrop)
+      for(const mat of material.passes(preview)) {
+        scene.add(Object.assign(new T.Mesh(sample,mat),{renderOrder:mat.userData.renderPass||0}))
+        if(mat.enviPass) scene.add(Object.assign(new T.Mesh(sample,mat.enviPass),{renderOrder:mat.userData.renderPass||0}))
+      }
+    } else if(preview) {
       const data=bitmapReader(doc,256,result.skipped)(preview)
       const map=new T.DataTexture(data,256,256)
       map.colorSpace=T.SRGBColorSpace

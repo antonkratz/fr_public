@@ -6,6 +6,8 @@ const white = 0xffffffff
 function material(color=white,scale=1,lit=true) {
   const v=Array(64).fill(0)
   v[0]=0x300
+  for(const i of [5,6,7,56,58]) v[i]=2
+  for(const i of [25,26,27,34,35,36,43,44,60,62]) v[i]=1
   v[4]=0x1002
   v[9]=0x10
   v[11]=0x40
@@ -18,9 +20,11 @@ function material(color=white,scale=1,lit=true) {
   return v
 }
 
+const material20=[0x10,white,white,16,.01,0,0,0,2,2,2,2,1,1,1,1,2,2,2,0,1,1,1,0,
+  1,1,1,0,0,0,0,0,0,1,1,0,0,0]
 const identity=[1,1,1,0,0,0,0,0,0]
 export const defaults = new Map([
-  [6,[1]],[8,[0,0,.5,0,1,1,1]],[0x96,[0,0]],[0xd0,material()],[1,[]],[2,[]],[0xcb,[]],[0xcd,[-1,1,0,3,-.1,.1,1,1]],
+  [6,[1]],[8,[0,0,.5,0,1,1,1]],[0x96,[0,0]],[0xd0,material()],[0xd1,[]],[0xd3,material20],[1,[]],[2,[]],[0xcb,[]],[0xcd,[-1,1,0,3,-.1,.1,1,1]],
   [0x81,[1,1,1,1,1,1,1,0,0,0,0,0,0]], [0x82,[24,1,0,1,0]], [0x84,[32,20]],
   [0x83,[48,12,1,.15,0,1,0]], [0x9d,[0,8,8]],
   [0xc3,[1,1,1,0,0,0,0,0,0]], [0xc2,[1,1,1,0,0,0,2,0,0,4]], [0xc1,[]],
@@ -53,7 +57,7 @@ export const defaults = new Map([
   [0xe5,[5,1,0x404040,4]],[0xe6,[5,white,4,0x404040]],
   [0xe7,[5,6,128,0x404040]],[0xe8,[5]]
 ])
-export const sources = new Set([1,0xd0,0xcd,0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x32,0x34,0x13,0xc4,0x63,0x64])
+export const sources = new Set([1,0xd0,0xd3,0xcd,0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x32,0x34,0x13,0xc4,0x63,0x64])
 export function isFloat(type) { return ['e','f','g'].includes(type) }
 
 export function fromStore(doc,name) {
@@ -198,7 +202,7 @@ export function projectDoc(project,classes,library) {
   }
   ops.forEach(check)
   for(const op of ops) {
-    if([2,6,0xd0].includes(op.code)) tails.delete(op)
+    if([2,6,0xd0,0xd1,0xd3].includes(op.code)) tails.delete(op)
     if(op.code===0xcd) for(const name of op.links) {
       if(name&&names.get(name)?.code!==0xcb) throw Error('Missing sector '+name)
     }

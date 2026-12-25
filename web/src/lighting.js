@@ -106,7 +106,7 @@ export function legacyMaterial(mat,ambient,lit,diffuse=[1,1,1],dynamic=true,shad
             float lambert=max(dot(normal,dir),0.);
             vec3 halfDir=normalize(dir+normalize(vViewPosition));
             float highlight=pow(max(dot(normal,halfDir),0.),shininess);
-            light+=source.color*(RECIPROCAL_PI*amount)*(werkDiffuse*lambert+specular*highlight);
+            light+=source.color*(RECIPROCAL_PI*amount)*(werkDiffuse*lambert+specular*specularStrength*highlight);
           }
         #endif
         result*=2.*clamp(light,0.,1.);

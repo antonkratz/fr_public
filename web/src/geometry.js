@@ -207,7 +207,7 @@ export function compile(doc,root) {
         if (!stores.has(links[0])) skipped.add('Load '+links[0])
         return visit(stores.get(links[0]))
       case 2: case 3: return first()
-      case 0xd0: return []
+      case 0xd0: case 0xd1: case 0xd3: return []
       case 5: case 6: case 10: case 11: case 14:
         return [part({control:op,children:all()})]
       case 7: {

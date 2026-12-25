@@ -1,49 +1,90 @@
-// CPU previews of Werk bitmap graphs. Calculations use 8-bit RGB and wrap at
+import {srt} from './animation.js'
+
+// CPU previews of Werk bitmap graphs. Calculations use 8-bit RGBA and wrap at
 // tile edges. A shared resolution keeps intermediate graph nodes inexpensive.
 const sat = x => Math.max(0,Math.min(1,x))
 const mix = (x,y,t) => x+(y-x)*t
-const channel = (u,c) => (u>>(16-8*c))&255
+const channel = (u,c) => (u>>>(c===3?24:16-8*c))&255
 const tau = Math.PI*2
 
 // Bake the legacy material combiner in its original byte color space.
 // Extend the tile period when a detail layer repeats less often than the base.
 export function materialMap(op,stores,read,n) {
   const {u,f,links}=op
-  const layers=[]
+  const layers=[],textures=new Map()
+  const multi=!!(u[48]&0x1e)
+  const alpha=multi?(u[48]&0x400?(op.alphaSource??4):0):u[23]
   let period=1
-  for(const [word,slot] of [[9,-1],[10,-2],[11,0],[12,1],[15,-3],[16,-4],[17,2],[18,3]]) {
-    const mode=(u[word]>>4)&15
-    if(!mode) continue
-    if(slot<0) {
-      layers.push({mode,color:u[27-slot]})
-      continue
-    }
-    const source=stores.get(links[slot])
-    if(!source) continue
-    const scale=(u[4+slot]&0x3000)===0x1000?f[24+slot]:1
+  function input(slot) {
+    if(textures.has(slot)) return textures.get(slot)
+    const source=op.bitmaps?.[slot]||stores.get(links[slot])
+    if(!source) return
+    const flags=u[4+slot],transform=flags>>12&3
+    const scale=transform===1?f[24+slot]:1
     while(period<8 && !Number.isInteger(scale*period)) period*=2
-    layers.push({mode,scale,pixels:read(source)})
+    const tex={pixels:read(source),slot,scale,flags,index:0}
+    if(transform===2) {
+      const m=srt(f,34).elements
+      tex.matrix=[m[0],m[4],m[12],m[1],m[5],m[13]]
+    } else if(transform===3) {
+      const cs=Math.cos(f[45]*tau),sn=Math.sin(f[45]*tau)
+      tex.matrix=[cs*f[43],sn*f[44],f[46],-sn*f[43],cs*f[44],f[47]]
+    }
+    textures.set(slot,tex)
+    return tex
   }
-  if(!layers.length) {
-    const tex=stores.get(links[0]||links[6])
-    return tex?{data:read(tex),width:n,repeat:1}:null
+  function useAlpha(id) {
+    if(id>=4&&id<=7) input(id-4)
   }
-  if(layers.length===1&&layers[0].pixels&&layers[0].mode===1)
-    return {data:layers[0].pixels,width:n,repeat:layers[0].scale}
-  const width=Math.min(512,n*period),data=new Uint8ClampedArray(width*width*4)
-  for(const {mode,scale,pixels,color} of layers) {
-    const step=scale*n*period/width
-    for(let y=0;y<width;y++) for(let x=0;x<width;x++) {
-      const j=4*(y*width+x),k=4*((Math.floor(y*step)&(n-1))*n+(Math.floor(x*step)&(n-1)))
-      for(let c=0;c<3;c++) {
-        const a=data[j+c],b=pixels?pixels[k+c]:channel(color,c)
-        data[j+c]=mode===1?b:mode===2?a+b:mode===3?a-b:
-          mode<=7?a*b*2**(mode-4)/255:mode===8?a+b-a*b/255:mix(a,b,.5)
-      }
-      data[j+3]=255
+  if(!multi||(u[48]&8)) {
+    for(const [word,slot] of [[9,-1],[10,-2],[11,0],[12,1],[15,-3],[16,-4],[17,2],[18,3]]) {
+      const mode=u[word]>>4&15,fade=u[word]&15
+      if(!mode) continue
+      const tex=slot>=0&&input(slot)
+      if(slot>=0&&!tex) continue
+      useAlpha(fade)
+      layers.push({mode,fade,tex,color:u[27-slot]})
     }
   }
-  return {data,width,repeat:1/period}
+  useAlpha(alpha&15)
+  useAlpha(alpha>>4&15)
+  const values=[1,1,1,1,1,1,1,1,...Array.from(u.slice(28,32),x=>(x>>>24)/255),.5,0,2,1]
+  const maps=[...textures.values()],first=maps[0]
+  // Keep a single texture at its native scale and let the renderer sample it.
+  const direct=maps.length===1&&!first.matrix
+  if(direct) period=1
+  const width=direct?n:Math.min(512,n*period),data=new Uint8ClampedArray(width*width*4)
+  const step=n*period/width
+  for(let y=0;y<width;y++) for(let x=0;x<width;x++) {
+    const j=4*(y*width+x)
+    for(const tex of maps) {
+      if(direct) tex.index=j
+      else {
+        const m=tex.matrix
+        let a=Math.floor(m?(m[0]*x+m[1]*y)*step+n*m[2]:x*step*tex.scale)
+        let b=Math.floor(m?(m[3]*x+m[4]*y)*step+n*m[5]:y*step*tex.scale)
+        if(tex.flags&256) {
+          a=Math.min(n-1,Math.max(0,a))
+          b=Math.min(n-1,Math.max(0,b))
+        }
+        tex.index=4*((b&(n-1))*n+(a&(n-1)))
+      }
+      values[4+tex.slot]=tex.pixels[tex.index+3]/255
+    }
+    if(!layers.length) data[j]=data[j+1]=data[j+2]=255
+    for(const {mode,fade,tex,color} of layers) {
+      const factor=values[fade]
+      for(let c=0;c<3;c++) {
+        const a=data[j+c],src=tex?tex.pixels[tex.index+c]:channel(color,c),b=src*factor
+        data[j+c]=mode===1?b:mode===2?a+b:mode===3?a-b:
+          mode<=7?a*b*2**(mode-4)/255:mode===8?a+b-a*b/255:mix(src,a,factor)
+      }
+    }
+    const a=values[alpha&15],b=values[alpha>>4&15]
+    data[j+3]=255*(alpha&256?1-a:a)*((alpha&512)&&(alpha&240)?1-b:b)
+  }
+  return {data,width,repeat:direct?first.scale:1/period,flags:first?.flags??2,
+    envi:!multi&&textures.has(2)?u[1]>>4&3:0}
 }
 export function hash(x,y,seed) {
   let n = Math.imul(x,374761393)+Math.imul(y,668265263)+Math.imul(seed,1013904223)
@@ -59,6 +100,13 @@ export function noise(x,y,size,seed) {
   }
   const t = a*a*(3-2*a)
   return mix(mix(grad(0,0),grad(1,0),t),mix(grad(0,1),grad(1,1),t),b*b*(3-2*b))
+}
+function mergeChannel(x,pixels,i,c,mode) {
+  // Merge / Alpha replaces the alpha of the first image with the
+  // brightness of the second. Over instead uses the second image's alpha.
+  if(mode===4) return c===3?(pixels[i]+2*pixels[i+1]+pixels[i+2])/4:x
+  if(mode===7) return mix(x,pixels[i+c],pixels[i+3]/255)
+  return combine(x,pixels[i+c],mode)
 }
 function combine(x,y,mode) {
   switch(mode) {
@@ -103,8 +151,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
       out.set(a)
       for(let j=0;j<Math.min(n*n*4,Math.ceil(n*n*u[2]/4096));j++) {
         const i=index(n*hash(j,0,u[3]),n*hash(j,1,u[3]))
-        for(let c=0;c<3;c++) out[i+c]=mix(channel(u[0],c),channel(u[1],c),hash(j,2,u[3]))
-        out[i+3]=255
+        for(let c=0;c<4;c++) out[i+c]=mix(channel(u[0],c),channel(u[1],c),hash(j,2,u[3]))
       }
       return out
     }
@@ -113,6 +160,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
       const ctx=new OffscreenCanvas(n,n).getContext('2d')
       ctx.putImageData(new ImageData(a,n,n),0,0)
       ctx.fillStyle='#'+(u[4]&0xffffff).toString(16).padStart(6,'0')
+      ctx.globalAlpha=(u[4]>>>24)/255
       ctx.font=(u[5]&2?'bold ':'')+Math.max(1,n*f[2])+'px '+(text[1]||'sans-serif')
       ctx.textAlign=u[5]&1?'center':'left'
       ctx.textBaseline='top'
@@ -122,7 +170,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
     if(code===0x36) {
       const count=Math.min(u[8],16),double=!!(u[7]&16),steps=(double?2**count-1:count)||1
       let src=a.slice()
-      for(let i=0;i<src.length;i+=4) for(let c=0;c<3;c++) src[i+c]*=channel(u[6],c)/255
+      for(let i=0;i<src.length;i+=4) for(let c=0;c<4;c++) src[i+c]*=channel(u[6],c)/255
       for(let k=0;k<count;k++) {
         const t=(double?2**k:1)/steps,angle=f[0]*tau*t
         const cs=Math.cos(angle),sn=Math.sin(angle)
@@ -131,8 +179,11 @@ export function bitmapReader(doc,n,skipped=new Set()) {
         for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
           const X=x-n/2,Y=y-n/2,i=index(x,y)
           const j=index(n*(.5+t*(f[3]-.5))+(X*cs+Y*sn)/sx,n*(.5+t*(f[4]-.5))+(Y*cs-X*sn)/sy)
-          for(let c=0;c<3;c++) out[i+c]=combine((double?src:a)[i+c],src[j+c]*(channel(u[9],c)/255)**(t*steps),u[7]&15)
-          out[i+3]=255
+          for(let c=0;c<4;c++) {
+            const base=(double?src:a)[i+c]
+            out[i+c]=(u[7]&15)===4?mergeChannel(base,src,j,c,4):
+              combine(base,src[j+c]*(channel(u[9],c)/255)**(t*steps),u[7]&15)
+          }
         }
         src=out
       }
@@ -144,8 +195,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
         const r = Math.min(n/2,Math.ceil(n*Math.abs(f[1+axis])))
         for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
           const i = index(x,y)
-          out[i+3] = 255
-          for(let c=0;c<3;c++) {
+          for(let c=0;c<4;c++) {
             let sum = 0
             for(let k=-r;k<=r;k++) sum += src[index(axis?x:x+k,axis?y+k:y)+c]
             const avg=sum/(2*r+1)
@@ -172,7 +222,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
           const k=(h+6*(f[0]%1+2)-2*c)%6
           out[i+c]=max-d*f[1]*sat(Math.min(k,6-k)-1)
         }
-        out[i+3]=255
+        out[i+3]=a[i+3]
       }
       return out
     }
@@ -192,7 +242,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
         out[i]=128+dx
         out[i+1]=128+dy
         out[i+2]=128+(u[1]&1?Math.sqrt(Math.max(0,127**2-len**2)):0)
-        out[i+3]=255
+        out[i+3]=a[i+3]
       }
       return out
     }
@@ -263,15 +313,16 @@ export function bitmapReader(doc,n,skipped=new Set()) {
           break
       }
       const gray = (a[i]+a[i+1]*2+a[i+2])/4
-      for(let c=0;c<3;c++) {
+      for(let c=0;c<4;c++) {
         let v = a[s+c]
         switch(code) {
           case 0x21: v = channel(u[2],c); break
           case 0x22: case 0x32: case 0x34: v = mix(channel(left,c),channel(right,c),t); break
           case 0x23:
+            if(c===3&&u[0]===3) break
             v = u[0]===3?gray:u[0]===4?255-v:u[0]===5?v*channel(u[1],c)/16:combine(v,channel(u[1],c),[2,0,1][u[0]])
             break
-          case 0x24: for(const other of others) v = combine(v,other[i+c],u[0]); break
+          case 0x24: for(const other of others) v = mergeChannel(v,other,i,c,u[0]); break
           case 0x27: case 0x39: v = mix(v,channel(u[6],c),t); break
           case 0x2a: {
             const base=(others[1]||zero)[i+c],layer=b[i+c],w=gray/255
@@ -279,6 +330,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
             break
           }
           case 0x2f: case 0x30:
+            if(c===3) break
             v=v*(channel(u[7],c)+t*channel(u[6],c))/255+spec*channel(u[11],c)
             break
           case 0x35:
@@ -286,6 +338,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
             v = mix(channel(u[1],c),channel(u[2],c),(u[0]&2?255-v:v)/255)
             break
           case 0x3b: {
+            if(c===3) break
             const x=v/255
             v+=255*((1-x)**2*f[c]+2*x*(1-x)*f[3+c]+x*x*f[6+c])
             break
@@ -293,7 +346,6 @@ export function bitmapReader(doc,n,skipped=new Set()) {
         }
         out[i+c] = v
       }
-      out[i+3] = 255
     }
     return out
   }

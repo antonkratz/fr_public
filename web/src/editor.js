@@ -103,7 +103,7 @@ function frame({game,playing,clock,triangles,cpu,intro}) {
 }
 function render(op=output) {
   try {
-    const preview=op!==doc.root && isBitmap(op)
+    const preview=info(op).group==='MATERIAL' || (op!==doc.root && isBitmap(op))
     const next=compile(doc,preview?null:op)
     view.stop()
     view.show(doc,next,preview?op:null)
@@ -150,7 +150,7 @@ function animationPanel(panel,op) {
   element('h4','Animation',panel)
   const sources=['Time','Velocity','Modulation','Select']
   const waves=['Linear','Sin','Cos','Pulse','Ramp']
-  const parameters=info(op).labels.map(s=>s.replace(/^\*\d*/,''))
+  const parameters=info(op).labels.map(s=>s.replace(/^:?\*\d*\s*/,''))
   const outputs=op.program.filter(a=>a.byte===0x91)
   function choose(title,labels,value,parent) {
     const select=element('select',undefined,element('label',title,parent))
@@ -203,6 +203,120 @@ function animationPanel(panel,op) {
       node.program.push(...expression(+target.value,1))
     }))
   }
+}
+
+const material20Slots=['Main','Detail 1','Detail 2','Alpha Map','Bump','Detail Bump','Envi']
+// Each control edits only its own bits in the original Material record.
+function materialPanel(panel,op,change,field) {
+  const {u}=op,multi=!!(u[48]&0x1e)
+  function choice(title,i,shift,mask,options,value=u[i]>>shift&mask) {
+    const picker=element('select',undefined,element('label',title,panel))
+    picker.setAttribute('aria-label',title)
+    options.forEach((name,j)=>{if(name) option(picker,name,j)})
+    picker.value=value
+    picker.onchange=()=>change(i,((u[i]&~(mask<<shift))|(+picker.value<<shift))>>>0)
+    return picker
+  }
+  const toggle=(title,i,bit)=>choice(title,i,bit,1,['Off','On'])
+  function rawParameters() {
+    const raw=element('details',undefined,panel)
+    element('summary','Raw parameters',raw)
+    for(let i=0;i<u.length;i++) field(i,raw)
+  }
+  if(op.code===0xd3) {
+    field(1)
+    toggle('Specular highlights',0,0)
+    if(u[0]&1) {
+      field(2)
+      field(3)
+      toggle('Specular map',0,7)
+    }
+    toggle('Shadows',0,4)
+    toggle('Double intensity',0,6)
+    const transforms=new Set()
+    material20Slots.forEach((title,slot)=>{
+      const i=slot<4?8+slot:12+slot
+      if(op.inputs.length) choice(title+' source',i,24,3,['Link','Input 1','Input 2','Input 3'])
+      if(!op.links[slot]&&!(u[i]&0x3000000)) return
+      element('h4',title,panel)
+      if(slot===1||slot===2) choice(title+' op',i,16,15,['Mul','Mul2','Mul4','Add','Smooth'])
+      if(slot===6) choice('Envi mapping',i,16,1,['Sphere','Reflection'])
+      choice(title+' address',i,8,1,['Tile','Clamp'])
+      choice(title+' filter',i,0,7,['Nearest','Linear','Mipmap','Trilinear','Aniso'])
+      if(slot===6) return
+      choice(title+' UV',i,12,3,slot<4?['Untransformed','Scaled','Trans1','Trans2']:['Untransformed','Scaled'])
+      const transform=u[i]>>12&3
+      if(transform===1) field(i+4)
+      if(transform>1) transforms.add(transform)
+    })
+    if(transforms.has(2)) for(let i=24;i<=32;i++) field(i)
+    if(transforms.has(3)) for(let i=33;i<=37;i++) field(i)
+    rawParameters()
+    return
+  }
+  const shading=choice('Shading',48,1,15,['Unlit','Multipass'],+multi)
+  shading.onchange=()=>change(48,((u[48]&~0x1e)|(+shading.value?0x0a:0))>>>0)
+  const sources=['Unused',null,null,null,'Texture 1','Texture 2','Texture 3','Texture 4',
+    'Color 1','Color 2','Color 3','Color 4','0.5','0','2']
+  if(!multi) {
+    choice('Blend',0,12,15,['Opaque','Alpha','Add','Mul','Mul2','Smooth','Sub','InvDestMul2'])
+    choice('Depth',0,8,3,['Off','Write','Read','Read + write'])
+    choice('Alpha A',23,0,15,sources)
+    choice('Alpha B',23,4,15,sources.slice(0,8))
+    toggle('Invert A',23,8)
+    toggle('Invert B',23,9)
+    toggle('Alpha test',0,0)
+    toggle('Invert cull',0,2)
+    toggle('Fog',0,6)
+    choice('Tex 3 mapping',1,4,3,['UV','Sphere','Reflection'])
+  } else {
+    toggle('Light',48,1)
+    toggle('Cast shadow',48,2)
+    toggle('Texture',48,3)
+    toggle('Envi',48,4)
+    toggle('Alpha test (Tex 1)',48,10)
+    if(u[48]&2) {
+      toggle('Specular',48,9)
+      if(u[48]&512) {
+        toggle('Specular map',48,13)
+        field(51)
+      }
+      field(52)
+      field(53)
+    }
+    if(u[48]&16) {
+      choice('Envi mapping',48,8,1,['Reflection','Sphere'])
+      toggle('Env alpha mask',48,14)
+      toggle('Env opaque',48,15)
+    }
+  }
+  toggle('Double sided',0,1)
+  field(49)
+  field(48)
+  if(!multi||(u[48]&8)) {
+    element('h4','Combiner',panel)
+    for(const [i,title,color] of [[9,'Color 1',28],[10,'Color 2',29],[11,'Tex 1'],[12,'Tex 2'],
+      [15,'Color 3',30],[16,'Color 4',31],[17,'Tex 3'],[18,'Tex 4']]) {
+      choice(title,i,4,15,['Nop','Set','Add','Sub','Mul','Mul2','Mul4','Mul8','Smooth','Lerp'])
+      if(u[i]&240) choice(title+' fade',i,0,15,['None',...sources.slice(1)])
+      if(color) field(color)
+    }
+  }
+  const transforms=new Set()
+  for(const [i,slot,title,scale] of [[4,0,'Tex 1',24],[5,1,'Tex 2',25],[6,2,'Tex 3',26],[7,3,'Tex 4',27],
+    [56,4,'Bump',60],[58,6,'Envi',62]]) {
+    if(!op.links[slot]&&slot!==0) continue
+    element('h4',title,panel)
+    choice(title+' address',i,8,1,['Tile','Clamp'])
+    choice(title+' filter',i,0,7,['Nearest','Linear','Mipmap','Aniso','Mip nearest','Bilinear'])
+    choice(title+' UV',i,12,3,slot<4?['Untransformed','Scaled','Trans1','Trans2']:['Untransformed','Scaled'])
+    const transform=u[i]>>12&3
+    if(transform===1) field(scale)
+    if(transform>1) transforms.add(transform)
+  }
+  if(transforms.has(2)) for(let i=34;i<=42;i++) field(i)
+  if(transforms.has(3)) for(let i=43;i<=47;i++) field(i)
+  rawParameters()
 }
 
 function select(op,navigate=false) {
@@ -263,11 +377,16 @@ function select(op,navigate=false) {
         node.links[index]=value
       })
     }
-    if(op.code===0x96) link('Material',0,doc.ops.filter(o=>o.code===0xd0))
+    if(op.code===0x96) link('Material',0,doc.ops.filter(o=>info(o).group==='MATERIAL'))
+    if(op.code===0xd3) {
+      const textures=doc.ops.filter(isBitmap)
+      material20Slots.forEach((name,i)=>link(name,i,textures))
+    }
     if(op.code===0xd0) {
       const textures=doc.ops.filter(isBitmap)
       for(const [i,title] of ['Texture 1','Texture 2','Texture 3','Texture 4','Bump Texture'].entries())
         link(title,i,textures)
+      link('Envi',6,textures)
     }
     if(op.code===0x9c && (op.u[6]&3)===2) {
       const events=doc.ops.filter(o=>o.code===6)
@@ -295,9 +414,24 @@ function select(op,navigate=false) {
     if(op.text.length) element('p',op.text.join(' '),panel)
   }
   if(op.u.length) element('h4','Parameters',panel)
-  for(let i=0;i<op.u.length;i++) {
+  function change(i,v) {
+    if(!Number.isFinite(v)) return
+    const scroll=panel.scrollTop,expanded=panel.querySelector('details')?.open
+    if(model) edit(p=>{p.nodes[op.id].values=Array.from(op.u,(x,j)=>i===j?v:isFloat(meta.types[j])?op.f[j]:x)})
+    else {
+      remember({id:op.id,i,value:op.u[i]})
+      ;(isFloat(meta.types[i])?op.f:op.u)[i]=v
+      select(op)
+      render(root)
+    }
+    if(expanded) panel.querySelector('details').open=true
+    panel.scrollTop=scroll
+  }
+  if(op.code===0xd0||op.code===0xd3) materialPanel(panel,op,change,parameter)
+  else for(let i=0;i<op.u.length;i++) parameter(i)
+  function parameter(i,parent=panel) {
     const type=op.code===0xd0&&[52,53].includes(i)?'c':meta.types[i]
-    if(type==='-') continue
+    if(type==='-') return
     if(model&&op.code===0x9c&&i===10&&(op.u[6]&3)===2) {
       const triggers=['Never','Enter','Leave','Collect once','Collect 10s','Collect 30s','Collect 60s','Collect 300s','Use','Hit','Always','Inside','Hit or enter']
       const actions=['None','Enable switch','Disable switch','Toggle switch','Set switch','Set value','Max value','Min value','Add value','Subtract value','Jump pad','Checkpoint']
@@ -309,12 +443,12 @@ function select(op,navigate=false) {
           p.nodes[op.id].values[i]=(op.u[i]&~(15<<shift))|(+picker.value<<shift)
         })
       }
-      continue
+      return
     }
     const boundsLabel=(op.code===0x9c||op.code===0xcd)&&i<6?['Min X','Max X','Min Y','Max Y','Min Z','Max Z'][i]:null
     const materialLabel=op.code===0xd0&&i>=28&&i<=31?'Color '+(i-27)+' RGB':null
     const caption=(boundsLabel||materialLabel||meta.labels[i]||'Word '+i).replace(/^\*\d*/,'').replace('Posision','Position')
-    const line=element('label',caption,panel)
+    const line=element('label',caption,parent)
     const field=element('input',undefined,line)
     const float=isFloat(type)
     field.type=type==='c'?'color':'number'
@@ -322,12 +456,15 @@ function select(op,navigate=false) {
     field.value=type==='c'?'#'+(op.u[i]&0xffffff).toString(16).padStart(6,'0'):float?Number(op.f[i].toPrecision(7)):op.u[i]
     field.onchange=()=>{
       const v=type==='c'?((op.u[i]&0xff000000)|parseInt(field.value.slice(1),16))>>>0:field.valueAsNumber
-      if(!Number.isFinite(v)) return
-      if(model) edit(p=>{p.nodes[op.id].values=Array.from(op.u,(x,j)=>i===j?v:isFloat(meta.types[j])?op.f[j]:x)})
-      else {
-        remember({id:op.id,i,value:op.u[i]})
-        ;(float?op.f:op.u)[i]=v
-        render(root)
+      change(i,v)
+    }
+    if(type==='c') {
+      const title=op.code===0xd0&&i===52?'Specular alpha':caption.replace(/ RGB$/,'')+' alpha'
+      const alpha=element('input',undefined,element('label',title,parent))
+      Object.assign(alpha,{type:'number',min:0,max:255,step:1,value:op.u[i]>>>24})
+      alpha.onchange=()=>{
+        if(alpha.value!==''&&alpha.checkValidity()) change(i,((op.u[i]&0xffffff)|(alpha.valueAsNumber<<24))>>>0)
+        else alpha.value=op.u[i]>>>24
       }
     }
   }

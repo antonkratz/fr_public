@@ -79,9 +79,31 @@ Changing **Seed** rearranges the pattern while preserving the other controls. Re
 
 ![The MatLink inspector shows the reference to the material that textures the cube](images/MatLink.png)
 
-To repeat the pattern three times, set **ScaleUV Tex1** on Material to 3. The default Tex 1 Flags include scaled UVs. Change **Color 1 RGB** to tint the result. The numeric **Color 1** field selects how the color is combined. A value of 16 sets the base color and **Tex 1** at 64 multiplies by the first texture. Use **Light flags** 0 for an unlit material. It stays visible in darkness without illuminating nearby objects.
+To repeat the pattern three times, set **ScaleUV Tex1** on Material to 3. Change **Color 1 RGB** to tint the result. In **Combiner**, **Color 1 → Set** supplies the base color and **Tex 1 → Mul** multiplies it by the texture. Choose **Shading → Unlit** to keep the surface visible in darkness without illuminating nearby objects.
 
 To soften just the grain, move Perlin up one row and insert **BITMAP / Blur** in its old position. To soften the seams as well, put Blur below Merge and choose Blur in Texture 1.
+
+### Transparent glass and crystal
+
+1. Add **MATERIAL / Material** and name it *Glass*. Double-click it to see the sample sphere against a checkerboard.
+2. Choose **Shading → Unlit**, **Blend → Alpha** and **Depth → Read**. This keeps the glass behind solid objects and lets other transparent surfaces show through it.
+3. Set **Alpha A → Color 1**. Leave **Alpha B** unused and **Alpha test** off. Under **Combiner**, set **Color 1 RGB** to `#91daff` and **Color 1 alpha** to `90`. Alpha ranges from 0 (clear) to 255 (opaque). The checkerboard should be visible through the blue tint.
+4. Place **MESH / MatLink** below a six-facet **Cylinder** and choose *Glass* in **Material**. Put **Multiply** below MatLink to give every copy the same surface. **Double sided** also draws the back faces, which makes the tint stronger.
+5. For highlights that move as you orbit, add a **Gradient** from dark blue to white. Set **Mode** to 1 and **Length** to 0.4. Link it to **Texture 3** on *Glass*. Choose **Tex 3 mapping → Reflection** and **Tex 3 → Add**. Orbit around the cylinder to see how the faces catch different parts of the gradient.
+
+**Alpha A** and **Alpha B** multiply together. Choose **Texture 1** for B to vary opacity across the surface. A black-and-white bitmap with opaque colors still has full alpha. To turn brightness into alpha, put a color bitmap on the left and the mask on the right above **Merge** with **Mode** 4. Link Merge to Texture 1.
+
+**Alpha test** discards pixels with alpha at or below 128. Use it for cutouts such as a grate. In **Multipass** shading, the alpha test uses Texture 1 directly. Multipass also provides a separate **Envi** reflection layer and a specular map that reads the bump texture’s alpha.
+
+**Blend** determines how the material combines with what has already been drawn. **Opaque** replaces it, **Alpha** mixes by opacity, **Add** brightens and **Sub** darkens. **Mul** and **Mul2** multiply the colors at normal and double strength. **Smooth** brightens with less clipping. **InvDestMul2** weights each color by the inverse of the other. The original `g.mat.crystal2` uses **Add** with a reflection map.
+
+### Layer materials
+
+Place two **Material** operators side by side. Put **Add Material** one row below them and widen it until it overlaps both. Choose Add Material in **MatLink**. Both materials now draw on the same mesh in their respective passes. For example, use an opaque lit base on the left and an unlit **Add** reflection with **Depth → Read** on the right. You can also stack a Material directly under another Material.
+
+**Material 2.0** is a separate lit operator. **Main** supplies the base image. **Detail 1** and **Detail 2** modify it with multiplication, addition or smooth addition. **Alpha Map** cuts holes where its alpha is at most 128. **Bump** and **Detail Bump** affect surface normals. **Envi** adds a reflection. Each slot can use a named bitmap or one of up to three bitmap inputs stacked above the operator.
+
+The browser approximates the original lighting passes. It combines the two bump maps and omits parallax and bump distortion of reflections. Reflection uses a supplied image. It does not reflect the surrounding scene or bend the view through the glass. The browser combines texture layers into one image, so use Texture 3 alone with constant colors for independent reflection movement. Intersecting transparent meshes can show sorting artifacts.
 
 <a id="modeling"></a>
 ## 4. Model an object from a sketch

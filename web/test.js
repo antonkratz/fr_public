@@ -8,7 +8,7 @@ import {bounds,compile} from './src/geometry.js'
 import {stackProject,fromStore,template,projectDoc,openProject,writeProject} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
 import {zoneOrigin} from './src/runtime.js'
-import {visibleSectors} from './dist/view.js'
+import {visibleSectors,surfaces} from './dist/view.js'
 import {bitmapReader,materialMap} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
 import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
@@ -502,6 +502,127 @@ test('corridor brick and tile layers preserve contrast without white clipping',(
     assert.ok(red.some(x=>x>avg+20)&&red.some(x=>x<avg-20))
     assert.ok(red.filter(x=>x===255).length<red.length*.02)
   }
+})
+
+function glassProject() {
+  const project=stackProject(template('Demo'),classes)
+  const node=project.nodes.find(n=>n.name==='Fin material')
+  const v=node.values
+  v[0]=0x1200 // alpha blend, depth read only
+  v[23]=8 // alpha A = Color 1
+  v[28]=0x80404040
+  v[48]=0
+  const grain=project.nodes.find(n=>n.name==='Grain')
+  grain.code=0x21
+  grain.values=[7,7,0x40ffffff]
+  return projectDoc(project,classes)
+}
+
+test('Material alpha sources, fades and cutouts survive a .k round trip',()=>{
+  const d=openProject(writeProject(glassProject(),classes),classes)
+  const op=d.names.get('Fin material'),read=bitmapReader(d,8)
+  const pixel=()=>Array.from(materialMap(op,d.names,read,8).data.slice(0,4))
+  assert.deepEqual(pixel(),[64,64,64,128])
+  op.u[23]=0x48 // Color 1 times Tex 1
+  assert.equal(pixel()[3],32)
+  op.u[23]|=0x300
+  assert.equal(pixel()[3],95)
+  op.u[11]=0x44 // fade the multiplied texture by its own alpha
+  assert.equal(pixel()[0],16)
+  op.u[48]=0x40a
+  const cutout=surfaces(d)('Fin material')
+  assert.equal(cutout.transparent,false)
+  assert.equal(cutout.alphaTest,129/255)
+  assert.equal(cutout.map.image.data[3],64)
+})
+
+test('Merge uses the second input brightness as alpha and keeps the original RGB',()=>{
+  const d=projectDoc({version:1,nodes:[
+    {name:'tint',code:0x21,values:[7,7,0xff38cafe],inputs:[]},
+    {name:'mask',code:0x34,values:[7,7,0xff000000,0xffffffff,0,0,1,0],inputs:[]},
+    {name:'glass',code:0x24,values:[4],inputs:['tint','mask']}
+  ]},classes)
+  const data=bitmapReader(d,8)(d.names.get('glass'))
+  assert.deepEqual([...data.slice(0,4)],[56,202,254,0])
+  assert.deepEqual([...data.slice(16,20)],[56,202,254,128])
+})
+
+test('Material 2.0 and Add Material preserve their original records and stacked passes',()=>{
+  const nodes=[]
+  function add(name,code,x,y,width=3,links=[]) {
+    nodes.push({name,code,x,y,width,links,values:[],inputs:[]})
+  }
+  add('Base',0xd3,0,1,3,['Main','Detail','','Mask'])
+  add('Glint',0xd0,3,1)
+  add('Finish',0xd1,0,2,6)
+  add('Main',0x21,7,1)
+  add('Detail',0x21,10,1)
+  add('Mask',0x21,13,1)
+  add('Prism',0x82,0,4)
+  add('Link',0x96,0,5,3,['Finish'])
+  const d=projectDoc({version:1,title:'Materials',stacked:true,nodes},classes)
+  d.names.get('Main').u[2]=0xff808080
+  d.names.get('Detail').u[2]=0xff4080ff
+  d.names.get('Mask').u[2]=0x90ffffff
+  d.names.get('Glint').u[48]=0
+  d.names.get('Glint').u[0]=0x2200
+  const bytes=writeProject(d,classes)
+  assert.equal(classes[0xd1].conv,0x07000000)
+  const loaded=openProject(bytes,classes)
+  assert.deepEqual(writeProject(loaded,classes),bytes)
+  const item=compile(loaded,loaded.root).items.find(i=>i.geo)
+  const passes=surfaces(loaded).passes(item.material)
+  assert.equal(passes.length,2)
+  assert.equal(passes[0].alphaTest,129/255)
+  assert.deepEqual([...passes[0].map.image.data.slice(0,4)],[32,64,128,144])
+  assert.equal(passes[1].userData.blend,2)
+})
+
+test('original crystal and flame use additive blending, saved rock blend flags are inactive',()=>{
+  const get=surfaces(doc,new Set(),true)
+  const crystal=get('g.mat.crystal2')
+  assert.equal(crystal.userData.blend,2)
+  assert.equal(crystal.userData.envi,2)
+  assert.equal(crystal.depthWrite,false)
+  assert.equal(get('g.flame_material').userData.blend,2)
+  assert.equal(get('mat.rock.01').transparent,false)
+})
+
+test('all eight Werk blend modes render over the background, including shared edges and mipmaps',()=>{
+  let pixels
+  const context={createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),putImageData:img=>{pixels=img.data}}
+  const renderer=softwareRenderer({getContext:()=>context})
+  renderer.setSize(32,32)
+  const scene=new Scene(),camera=new PerspectiveCamera(90,1,.1,20)
+  scene.background=new Color(0x808080)
+  const project=glassProject(),glass=project.names.get('Fin material')
+  const mesh=new Mesh(new PlaneGeometry(2,2))
+  mesh.position.z=-2
+  scene.add(mesh)
+  const sample=()=>{
+    renderer.render(scene,camera)
+    assert.equal(pixels[4*(15*32+16)],pixels[4*(16*32+16)])
+    return pixels[4*(16*32+16)]
+  }
+  for(const [mode,expected] of [64,96,192,32,64,160,64,128].entries()) {
+    glass.u[0]=0x200|(mode<<12)
+    mesh.material=surfaces(project)(glass)
+    assert.equal(mesh.material.transparent,mode!==0)
+    assert.equal(sample(),expected,'mode '+mode)
+  }
+  glass.u[0]=0x1201 // alpha test must reject 128
+  mesh.material=surfaces(project)(glass)
+  assert.equal(sample(),128)
+  glass.u[0]=0x1200
+  mesh.material=surfaces(project)(glass)
+  const nearer=new Mesh(mesh.geometry,mesh.material)
+  nearer.position.z=-1
+  glass.u[28]=0x80ffffff
+  nearer.material=surfaces(project)(glass)
+  scene.add(nearer)
+  assert.equal(sample(),176)
+  scene.children.reverse()
+  assert.equal(sample(),176)
 })
 
 test('Canvas fallback clips at the near plane and depth tests in either draw order',()=>{

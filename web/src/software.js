@@ -3,7 +3,22 @@
 // is per vertex and the depth buffer stores reciprocal camera distance.
 import * as T from 'three'
 
-const stride=8 // camera x, y, distance, u, v, red, green, blue
+const stride=10 // camera x, y, distance, u, v, red, green, blue, mask u, v
+function blend(mode,s,d,a) {
+  switch(mode) {
+    case 1: return d+(s-d)*a
+    case 2: return s+d
+    case 3: return s*d/255
+    case 4: return 2*s*d/255
+    case 5: return s+d-s*d/255
+    case 6: return d-s
+    case 7: return s+d-2*s*d/255
+    default: return s
+  }
+}
+function coord(x,size,clamp) {
+  return clamp?Math.min(size-1,Math.max(0,Math.floor(x))):Math.floor(x)&(size-1)
+}
 const srgb=x=>Math.round(255*new T.Color(x,x,x).convertLinearToSRGB().r)
 const linear=Float32Array.from({length:256},(_,i)=>new T.Color(i*0x010101).r)
 const display=Uint8ClampedArray.from({length:4096},(_,i)=>{
@@ -24,7 +39,7 @@ function mip(map,level) {
     const data=new Uint8Array(width*width*4),src=source.data
     for(let y=0;y<width;y++) for(let x=0;x<width;x++) {
       const j=(y*width+x)*4,i=8*(y*source.width+x),below=i+4*source.width
-      for(let c=0;c<3;c++)
+      for(let c=0;c<4;c++)
         data[j+c]=(src[i+c]+src[i+c+4]+src[below+c]+src[below+c+4]+2)>>2
     }
     levels.push({data,width})
@@ -39,6 +54,7 @@ export function softwareRenderer(canvas) {
   const frustum=new T.Frustum(),matrix=new T.Matrix4(),normal=new T.Matrix3()
   const pos=new T.Vector3(),dir=new T.Vector3(),lights=[]
   let width,height,buffer,depth,ratio=1,near,far,fx,fy,fog
+  let mirrored=false
   let vertices=new Float32Array(0)
   const clip=new Float32Array(4*stride)
 
@@ -65,6 +81,8 @@ export function softwareRenderer(canvas) {
     if(x0>x1||y0>y1) return
     const area=(bx-x)*(cy-y)-(by-y)*(cx-x)
     if(Math.abs(area)<1e-6) return
+    const front=(area<0)!==mirrored
+    if(mat.side!==T.DoubleSide&&front!==(mat.side===T.FrontSide)) return
     info.render.triangles++
     const dx=(by-cy)/area,dy=(cx-bx)/area,ex=(cy-y)/area,ey=(x-cx)/area
     const map=mat.map,out=buffer.data
@@ -75,31 +93,49 @@ export function softwareRenderer(canvas) {
       const footprint=Math.abs(uvArea/area)*(map.repeat.x*img.width)**2
       if(footprint>2) img=mip(map,Math.round(.5*Math.log2(footprint)))
     }
-    const tex=img?.data
+    const tex=img?.data,mode=mat.userData.blend
+    const mask=mat.alphaMap?.image,maskScale=mask&&mask.width*mat.alphaMap.repeat.x
+    const clamp=map?.wrapS===T.ClampToEdgeWrapping
+    // A shared edge belongs to exactly one of the two triangles.
+    const edge=(x,y)=>y>0||(!y&&x>0)
+    const eu=edge(dx,dy),ev=edge(ex,ey),ew=edge(-dx-ex,-dy-ey)
     const size=img?.width||1,scale=size*(map?.repeat.x??1)
     for(let py=y0;py<=y1;py++) {
       let u=dx*(x0+.5-cx)+dy*(py+.5-cy),v=ex*(x0+.5-cx)+ey*(py+.5-cy)
       for(let px=x0;px<=x1;px++,u+=dx,v+=ex) {
         const w=1-u-v
-        if(u<0||v<0||w<0) continue
+        if(u< -1e-9||v< -1e-9||w< -1e-9) continue
+        if((u<1e-9&&!eu)||(v<1e-9&&!ev)||(w<1e-9&&!ew)) continue
         if(mat.wireframe&&Math.min(u,v,w)>.025) continue
         const q=u*a[i+2]+v*a[j+2]+w*a[k+2],p=py*width+px
-        if(q<=depth[p]||q<1/far) continue
+        if(q<1/far) continue
+        if(mat.depthTest&&mat.depthFunc!==T.AlwaysDepth) {
+          if(mat.depthFunc===T.EqualDepth?Math.fround(q)!==depth[p]:Math.fround(q)<depth[p]) continue
+        }
         const z=1/q
         let t=0
         if(tex) {
-          const tx=Math.floor((u*a[i+3]+v*a[j+3]+w*a[k+3])*scale*z)&(size-1)
-          const ty=Math.floor((u*a[i+4]+v*a[j+4]+w*a[k+4])*scale*z)&(size-1)
+          const tx=coord((u*a[i+3]+v*a[j+3]+w*a[k+3])*scale*z,size,clamp)
+          const ty=coord((u*a[i+4]+v*a[j+4]+w*a[k+4])*scale*z,size,clamp)
           t=(ty*size+tx)*4
           if(tex[t+3]<mat.alphaTest*255) continue
         }
-        depth[p]=q
+        if(mat.depthWrite) depth[p]=q
+        const alpha=mat.opacity*(tex?tex[t+3]/255:1)
+        let weight=1
+        if(mask) {
+          const limit=mat.alphaMap.wrapS===T.ClampToEdgeWrapping
+          const x=coord((u*a[i+8]+v*a[j+8]+w*a[k+8])*maskScale*z,mask.width,limit)
+          const y=coord((u*a[i+9]+v*a[j+9]+w*a[k+9])*maskScale*z,mask.width,limit)
+          weight=mask.data[4*(y*mask.width+x)+3]/255
+        }
         const fade=mat.fog?Math.exp(-fog*fog*z*z):1
         for(let c=0;c<3;c++) {
           const light=(u*a[i+5+c]+v*a[j+5+c]+w*a[k+5+c])*z
           const value=tex?tex[t+c]:255
           const lit=mat.userData.legacyLighting?value*light:mat.toneMapped?encode(linear[value]*light):value
-          out[4*p+c]=lit*fade+(17+7*c)*(1-fade)
+          const src=Math.min(255,lit*weight*fade+(17+7*c)*(1-fade))
+          out[4*p+c]=mode?blend(mode,src,out[4*p+c],alpha):src
         }
       }
     }
@@ -144,8 +180,17 @@ export function softwareRenderer(canvas) {
     scene.traverseVisible(obj=>{
       if(obj.isPointLight) lights.push({pos:obj.position.clone().applyMatrix4(camera.matrixWorldInverse),light:obj})
     })
+    const queue=[]
     scene.traverseVisible(obj=>{
       if(!obj.isMesh||obj.isInstancedMesh||!frustum.intersectsObject(obj)) return
+      const transparent=!!obj.material.transparent
+      const z=transparent?pos.copy(obj.geometry.boundingSphere.center).applyMatrix4(obj.matrixWorld)
+        .applyMatrix4(camera.matrixWorldInverse).z:0
+      queue.push({obj,transparent,z})
+    })
+    queue.sort((a,b)=>a.transparent-b.transparent||a.obj.renderOrder-b.obj.renderOrder||a.z-b.z)
+    for(const {obj} of queue) {
+      mirrored=obj.matrixWorld.determinant()<0
       const geo=obj.geometry,mat=obj.material,{position,uv,normal:n,color}=geo.attributes
       const werk=mat.userData.legacyLighting
       const length=position.count*stride
@@ -161,6 +206,12 @@ export function softwareRenderer(canvas) {
         a[i]=pos.x;a[i+1]=pos.y;a[i+2]=-pos.z
         if(-pos.z<near) crosses=true
         a[i+3]=uv?.getX(v)||0;a[i+4]=uv?.getY(v)||0
+        if(mat.userData.envi) {
+          a[i+8]=a[i+3];a[i+9]=a[i+4]
+          dir.fromBufferAttribute(n,v).applyNormalMatrix(normal)
+          if(mat.userData.envi===2) dir.copy(pos.normalize().reflect(dir))
+          a[i+3]=.5+.5*dir.x;a[i+4]=.5-.5*dir.y
+        }
         if(mat.isMeshBasicMaterial) {
           mat.color.toArray(a,i+5)
           continue
@@ -184,9 +235,9 @@ export function softwareRenderer(canvas) {
           continue
         }
         const glow=mat.emissiveIntensity||0
-        a[i+5]=mat.color.r*(glow+r*(color?.getX(v)??1))
-        a[i+6]=mat.color.g*(glow+g*(color?.getY(v)??1))
-        a[i+7]=mat.color.b*(glow+b*(color?.getZ(v)??1))
+        a[i+5]=(mat.emissive?.r??0)*glow+mat.color.r*r*(color?.getX(v)??1)
+        a[i+6]=(mat.emissive?.g??0)*glow+mat.color.g*g*(color?.getY(v)??1)
+        a[i+7]=(mat.emissive?.b??0)*glow+mat.color.b*b*(color?.getZ(v)??1)
       }
       if(crosses) raw.set(a.subarray(0,length))
       for(let i=0;i<length;i+=stride) if(a[i+2]>=near) project(a,i)
@@ -197,7 +248,7 @@ export function softwareRenderer(canvas) {
           if(raw[i+2]>=near||raw[j+2]>=near||raw[k+2]>=near) clipped(raw,i,j,k,mat)
         } else triangle(a,i,j,k,mat)
       }
-    })
+    }
     context.putImageData(buffer,0,0)
   }
   return {info,render,setPixelRatio(r){ratio=r},setSize:resize,

@@ -32,7 +32,7 @@ for(const match of cpp.matchAll(table)) {
     const count = ['Float','Int'].includes(type)?Math.min(4,+n||1):1
     for(let i=0;i<count;i++) labels[+start+i] ??= label.replace('!','')+(count>1?' '+'XYZW'[i]:'')
   }
-  classes[+code] = {name,group,conv:Number(match[0].match(/KC_\w+,\s*\d+,\s*\d+,\s*(0x[\da-f]+)/i)?.[1]),types:types.replace(/["\s]/g,'').toLowerCase(),labels}
+  classes[+code] = {name,group,conv:Number(match[0].match(/KC_\w+,\s*\d+,\s*(?:\d+|KK_MAXINPUT),\s*(0x[\da-f]+)/i)?.[1]),types:types.replace(/["\s]/g,'').toLowerCase(),labels}
 }
 if(!classes[0x81] || !classes[0xc4]) throw Error('Failed to read operator definitions')
 writeFileSync(out+'/classes.json',JSON.stringify(classes))
