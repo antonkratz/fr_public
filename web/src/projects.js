@@ -1,6 +1,6 @@
 import {Vector3} from 'three'
 import {srt} from './animation.js'
-import {readWerk,connect} from './werk.js'
+import {readWerk,connect,records} from './werk.js'
 
 const white = 0xffffffff
 function material(color=white,scale=1,lit=true) {
@@ -22,11 +22,27 @@ function material(color=white,scale=1,lit=true) {
 
 const material20=[0x10,white,white,16,.01,0,0,0,2,2,2,2,1,1,1,1,2,2,2,0,1,1,1,0,
   1,1,1,0,0,0,0,0,0,1,1,0,0,0]
+const grids=[0,1,1,1,0,0,0,1,1,1,0,0,0,0,1,1,1,0,0,0]
 const identity=[1,1,1,0,0,0,0,0,0]
 // Edit_Misc_MasterCam, Edit_Scene_Camera and Edit_IPP_Viewport in werkops.cpp.
 const masterCamera=[0,0,0,0,0,0,4096,.125,0,0,1,1]
 const viewport=[4,3,0xff000000,...masterCamera,0xff000000,4096,16,.015,2,0,0,1,1]
 export const defaults = new Map([
+  [3,[]],[5,[]],[7,[0,.5,1,1,0,1,1,0,...identity,white]],[12,[0,1,.5,0,1,0,0]],[13,[]],[14,[1,2,1,0,0]],
+  [16,[100,100,10,10,0,0,0,0,50,50,50,50,50,50,50,50,7,.01,.05,.05,.05,.55,2,.01,.01,
+    .005,.005,.005,.35,0,0,0,...Array(24).fill(0),.05]],
+  [18,[0]],[20,[10,4,1]],[22,[]],[0x61,[0,.1,.1,0,0,0]],
+  [0xc0,[...identity,0]],[0xc7,[0,-1.5,0,0,0,1,1,1,2]],[0xc9,[0,0,1,2]],
+  [0xce,[0,0,0,0,1,1,1,0,0,0,1,0]],[0xe2,[5,white,1]],
+  [0xb5,[]],[0xb4,grids],[0x130,grids],
+  [0xa0,[0,...identity,...identity,0,0,0,1,2]],[0xa1,[65792,131584,263168,0]],
+  [0xa2,[1,257,2,1]],[0xa9,[1,2,0]],[0xaa,[65792,2,0,0,.95]],[0x8d,[0,0,0,0]],
+  [0xe9,[4,.5,.5,1,1,0,0,1,1,0,16]],[0xec,[5,0,1,1,1]],[0xed,[5,0,1]],[0x33,[0,2]],
+  [0x8c,[0,4,0]],[0xaf,[0,4,0,white,1,14]],[0xb0,[1]],
+  [0x27,[.5,.5,.3,.3,0,0,white,1,1,0,0]],
+  [0x3a,[]],[0x41,[1]],
+  [0x3c,[0]],[0x3d,[7,7,0xffff0000,0xffffff00,0xff000000,.18,.28,18,16,0,80,6,.25,1]],
+  [0x3e,[0]],[0x43,[1,1,.5,.5,1,1,0,0]],
   [0x0f,masterCamera],[0xc6,identity],[0xf0,viewport],
   [6,[1]],[8,[0,0,.5,0,1,1,1]],[0x96,[0,0]],[0xd0,material()],[0xd1,[]],[0xd3,material20],[1,[]],[2,[]],[0xcb,[]],[0xcd,[-1,1,0,3,-.1,.1,1,1]],
   [0x81,[1,1,1,1,1,1,1,0,0,0,0,0,0]], [0x82,[24,1,0,1,0]], [0x84,[32,20]],
@@ -61,7 +77,13 @@ export const defaults = new Map([
   [0xe5,[5,1,0x404040,4]],[0xe6,[5,white,4,0x404040]],
   [0xe7,[5,6,128,0x404040]],[0xe8,[5]]
 ])
-export const sources = new Set([0x0f,0xc6,1,0xd0,0xd3,0xcd,0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x32,0x34,0x13,0xc4,0x63,0x64])
+// MinMesh primitives share their edit records with Mesh. Selection modes differ.
+for(const [code,source] of [[0x101,0x9d],[0x102,0x81],[0x103,0x83],[0x104,0x84],[0x105,0x82],
+  [0x110,0x96],[0x111,0x92],[0x120,0x88],[0x121,0x89],[0x122,0x8e],[0x123,0x8f],
+  [0x124,0x91],[0x125,0xab],[0x12f,0x95]]) defaults.set(code,[...defaults.get(source)])
+for(const [code,values] of [[0x112,[7]],[0x113,[2,0,.5,0,1,.1,1]],[0x114,[]],[0x115,[]],
+  [0x12a,[]],[0x131,[7]]]) defaults.set(code,values)
+export const sources = new Set([0x101,0x102,0x103,0x104,0x105,0xaf,0x3a,0x3d,0x61,0x0f,0xc6,1,0xd0,0xd3,0xcd,0x81,0x82,0x83,0x84,0x9d,0x21,0x22,0x32,0x34,0x13,0xc4,0x63,0x64])
 export function isFloat(type) { return ['e','f','g'].includes(type) }
 
 export function fromStore(doc,name) {
@@ -71,52 +93,44 @@ export function fromStore(doc,name) {
   return {version:1,library:btoa(raw),nodes:[{name,code:1,store:name,inputs:[],values:[]}]}
 }
 
-// WerkDoc::Write, version 13. Use the page owner field to recognize documents
+// WerkDoc::Write, versions 13 and 14. Use the page owner field to recognize documents
 // authored here. Other .k files retain their original binary records on edit.
 export function writeProject(doc,classes) {
-  const words=[0x3c3c3c3c,0x01000100,13,0,0,doc.pages.length,doc.ops.length,0,0,0,0,0]
-  const data=new Float32Array(1),bits=new Uint32Array(data.buffer)
-  function float(x) {data[0]=x;words.push(bits[0])}
-  const decoder=new TextDecoder('windows-1252')
-  const codes=new Map(Array.from({length:256},(_,i)=>[decoder.decode(Uint8Array.of(i)),i]))
-  function string(s='') {
-    words.push(s.length)
-    for(let i=0;i<s.length;i++) {
-      if(!codes.has(s[i])) throw new RangeError('Unsupported .k character in '+s)
-      if(i%4===0) words.push(0)
-      words[words.length-1]|=codes.get(s[i])<<(8*(i%4))
-    }
-  }
+  const {words,float,string,program,events,splines}=records(doc.version)
+  words.push(0x3c3c3c3c,0x01000100,doc.version,0,doc.timeline.length,doc.pages.length,doc.ops.length,0,0,0,0,0)
   for(const page of doc.pages) {
     words.push(page.ops.length,0,0,0,0,0,0,page.level)
     string(page.name)
     string('werkkzeug3-web')
     string()
   }
+  const blobs=[]
   for(const page of doc.pages) for(const op of page.ops) {
-    const conv=classes[op.code].conv
+    const conv=op.conv
     const strings=conv>>16&7
-    words.push(op.code,0,op.x,op.y,op.width,page.id,conv,0,+!!op.bypass,strings,op.program.length,0,0)
+    words.push(op.code,0,op.x,op.y,op.width,page.id,conv,0,+!!op.bypass,strings,op.program.length,0,op.bytes?.length||0)
+    if(op.bytes) blobs.push(op.bytes)
     string(op.name)
     for(let j=0;j<(conv>>12&15);j++) string(op.code===1?op.local:op.links[j])
     for(let j=0;j<(conv&255);j++) words.push(op.u[j]||0)
     for(let j=0;j<strings;j++) string(op.text[j])
-    for(let j=0;j<(conv>>20&7);j++) string()
-    for(const a of op.program) {
-      const kind=a.byte===24?3:a.byte>=128?5:0
-      words.push(a.x,a.y,a.width,a.byte,a.param,kind,a.auto,0)
-      if(kind===3) float(a.value[0])
-    }
+    for(let j=0;j<(conv>>20&7);j++) string(op.curves[j])
+    program(op.program)
   }
-  words.push(...doc.pages.map(()=>0))
-  words.push(0xdeadbeef,0xdeadbeef,0,0,0,0)
-  float(60)
+  const ids=new Map(doc.pages.flatMap(p=>p.ops).map((op,i)=>[op.name,i]))
+  events(doc.timeline.map(e=>({...e,index:ids.get(e.name)??-1})))
+  splines(doc.pages,doc.splineList)
+  words.push(0xdeadbeef)
+  for(const bytes of blobs) for(let j=0;j<bytes.length;j+=4)
+    words.push(bytes[j]|bytes[j+1]<<8|bytes[j+2]<<16|bytes[j+3]<<24)
+  words.push(0xdeadbeef,0,0,0,0)
+  float(doc.bpm)
   words.push(0,0)
   float(1)
   words.push(0,0,0,0,0,0,0,0)
   string(doc.custom.title)
-  string()
-  string()
+  string(doc.custom.music)
+  string(doc.custom.sample)
   words[3]=words.length-4
   words.push(0x3e3e3e3e)
   return Uint32Array.from(words).buffer
@@ -124,18 +138,26 @@ export function writeProject(doc,classes) {
 
 export function openProject(buffer,classes) {
   const doc=readWerk(buffer)
-  if(doc.version!==13||!doc.pages.length||doc.pages.some(p=>p.owner!=='werkkzeug3-web')||
-    doc.timeline.length||doc.splines.size||doc.music||doc.ops.some(o=>o.blob||o.hidden||!defaults.has(o.code)||o.program.some(a=>![2,18,19,20,21,24,145].includes(a.byte)))) return doc
+  if(doc.version<13||!doc.pages.length||doc.pages.some(p=>p.owner!=='werkkzeug3-web')||
+    doc.ops.some(o=>o.blob&&o.code!==0x3a||o.hidden||!defaults.has(o.code))) return doc
   const nodes=doc.ops.map(op=>{
     const {code,x,y,width,name,bypass,links,program}=op
-    const values=Array.from(op.u,(word,i)=>isFloat(classes[code].types[i])?op.f[i]:word)
-    const node={name,code,values,x,y,width,page:op.page.id,bypass,program,inputs:[],text:op.text[0]}
+    const types=(doc.version===13&&classes[code].legacy||classes[code]).types
+    const values=Array.from(op.u,(word,i)=>isFloat(types[i])?op.f[i]:word)
+    const node={name,code,values,x,y,width,page:op.page.id,bypass,program,inputs:[],conv:op.conv,text:op.text[0],strings:op.text,curves:op.curves}
+    if(op.blob) {
+      const bytes=new Uint8Array(buffer,op.blobOffset,op.blob)
+      let raw=''
+      for(let i=0;i<bytes.length;i+=16384) raw+=String.fromCharCode(...bytes.subarray(i,i+16384))
+      node.image=btoa(raw)
+    }
     if(code===1) node.local=links[0]
     else if(code===0xcd) node.sectors=links
     else node.links=links
     return node
   })
-  return projectDoc({version:1,title:doc.title,stacked:true,pages:doc.pages.map(p=>p.name),nodes},classes)
+  return projectDoc({version:1,format:doc.version,bpm:doc.bpm,music:doc.music,sample:doc.sample,
+    timeline:doc.timeline,splines:doc.splineList,title:doc.title,stacked:true,pages:doc.pages.map(p=>p.name),nodes},classes)
 }
 
 export function projectDoc(project,classes,library) {
@@ -151,8 +173,10 @@ export function projectDoc(project,classes,library) {
     if ((!defaults.has(code)&&!(code===3&&project.nodes[id].local)) || !Array.isArray(inputs) || inputs.length>128 ||
         !Array.isArray(values) || !values.every(Number.isFinite) || typeof name!=='string' || !name || names.has(name))
       throw Error('Invalid or duplicate operator at index '+id)
-    const types = classes[code].types
-    const u = new Uint32Array(Math.max(defaults.get(code)?.length||0,types.length))
+    const meta=classes[code]
+    const conv=project.nodes[id].conv??(project.format===13&&meta.legacy||meta).conv
+    const types=(project.format===13&&meta.legacy||meta).types
+    const u = new Uint32Array(conv&255)
     const f = new Float32Array(u.buffer)
     for (let i=0;i<u.length;i++) (isFloat(types[i])?f:u)[i] = values[i]??defaults.get(code)[i]??0
     const node=project.nodes[id], page=pages[node.page??0]
@@ -160,7 +184,8 @@ export function projectDoc(project,classes,library) {
     const {x,y,width,local,bypass}=node
     if(project.stacked&&(!width||![x,y,width].every(v=>Number.isInteger(v)&&v>=0&&v<100000)))
       throw Error('Invalid operator placement')
-    const op = {x,y,width,local,bypass,id,code,u,f,name,page,inputs:[],links:[],text:[String(project.nodes[id].text??'Text'),'']}
+    const op = {x,y,width,local,bypass,id,code,u,f,name,page,inputs:[],links:[],conv,curves:node.curves||[],text:[String(node.text??(code===0x31?'Text':'')),...(node.strings?.slice(1)||[])]}
+    if(node.image) op.bytes=Uint8Array.from(atob(node.image),c=>c.charCodeAt(0))
     op.links=node.links||[]
     op.program=node.program||[]
     op.animations=op.program.length
@@ -206,13 +231,17 @@ export function projectDoc(project,classes,library) {
   }
   ops.forEach(check)
   for(const op of ops) {
-    if([2,6,0xd0,0xd1,0xd3].includes(op.code)) tails.delete(op)
+    if([2,0xd0,0xd1,0xd3].includes(op.code)||op.code===6&&!project.timeline?.some(e=>e.name===op.name)) tails.delete(op)
     if(op.code===0xcd) for(const name of op.links) {
       if(name&&names.get(name)?.code!==0xcb) throw Error('Missing sector '+name)
     }
   }
   const root = {code:0xc1,inputs:[...tails].filter(o=>!o.bypass&&classes[o.code].group!=='BITMAP')}
-  return {custom:project,ops,pages,names,root,library,music:library?.music}
+  const splineList=project.splines||[]
+  const timeline=(project.timeline||[]).map(e=>({...e,index:names.get(e.name)?.id??-1}))
+  return {custom:project,version:project.format??14,ops,pages,names,root,library,
+    music:project.music||library?.music,bpm:project.bpm??60,timeline,splineList,
+    splines:new Map(splineList.map(c=>[c.name,c]))}
 }
 
 // Animation rows use the same instruction bytes and positional connections as WerkAnim.

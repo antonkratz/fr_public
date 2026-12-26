@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {eventVars} from './animation.js'
 import {hash} from './bitmap.js'
 import {rig,pose} from './runtime.js'
 
@@ -82,8 +83,8 @@ export function effects(world,level,instance,makeGroups,sync) {
       model.translateY(-.012)
     }
     model.updateMatrix()
-    const vars=[Array(4).fill(age/(duration||1)),Array(4).fill(velocity),Array(4).fill(modulation),
-      [0,0,0,0],[1,1,1,0],[0,0,0,0],[0,0,0,0]]
+    const vars=eventVars({start:0,stop:duration,interval:[0,1],velocity,modulation,select:0,
+      srt:[1,1,1,0,0,0,0,0,0],color:0xffffffff},age)
     pose(nodes,level,current,dt,null,vars)
     sync(nodes,groups)
     particles(items,model.matrix,age)

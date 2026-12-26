@@ -68,7 +68,7 @@ export function primitiveEdges(geo) {
 }
 
 // Each index is also the corner where a directed edge starts.
-function forEdges(idx,{points},visit) {
+export function forEdges(idx,{points},visit) {
   const open=new Map()
   for(let i=0;i<idx.length;i++) {
     const a=points[idx[i]],b=points[idx[next(i)]],key=edgeKey(a,b)

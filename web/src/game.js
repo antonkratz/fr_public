@@ -38,7 +38,7 @@ function slice(b,p,pad) {
 }
 export function floorAt(scene,p,game,height=game?.eye??1.7) {
   let floor=scene.rooms.length?-Infinity:0
-  const step=scene.settings?.f[21]||.55
+  const step=scene.settings?.f[21]??.55
   // A bent corridor can be split vertically. Join touching slices before
   // checking headroom so an internal cell face cannot block the player.
   if(scene.rooms.length) {
@@ -92,11 +92,15 @@ export function createGame(scene,spawn,{projectSpeeds=false}={}) {
       (model==='g.robospider'||model==='g.hellbug')
     e.speed=fast&&!projectSpeeds?1:e.item.speed
   }
-  const game={player,enemies,yaw:spawn.yaw*Math.PI*2,pitch:0,vy:0,eye:scene.settings?.f[22]||1.7,
+  // Preserve the calibrated movement of the bundled campaign. Other
+  // KKriegerPara graphs supply acceleration and damping per 10 ms tick.
+  const movement=scene.campaign?null:scene.settings?.f
+  const game={player,enemies,movement,velocity:new V(),yaw:spawn.yaw*Math.PI*2,pitch:0,vy:0,eye:scene.settings?.f[22]||1.7,
     health:100,score:0,reload:0,hurt:0,flash:0,ended:'',checkpoint:spawn,shots:[],effects:[],sounds:[],
     notice:'',noticeTime:0,selected:0,displaySlot:0,modelTime:0,press:'',held:new Set(),time:0,remainder:0,foot:0,stepTime:0}
   initScripts(scene,game)
   game.health=game.values[0]
+  if(movement) game.selected=game.displaySlot=Math.max(0,game.values.subarray(8).findIndex(Boolean))
   return game
 }
 export function direction(game) {
@@ -162,9 +166,10 @@ export function fire(game,scene) {
   game.reload=settings?.f[40+id]||.18
   game.flash=.09
   const aim=direction(game)
-  if(scene.campaign) {
-    samples(game,scene.events[0]?.[id]?.items,game.player)
-    const velocity=aim.multiplyScalar([.25,.2,.1177,0,.1,.25,.1,.25][id])
+  const speed=[.25,.2,.1177,0,.1,.25,.1,.25][id]
+  samples(game,scene.events[0]?.[id]?.items,game.player)
+  if(scene.campaign||speed&&scene.events[0]?.[id]) {
+    const velocity=aim.multiplyScalar(speed)
     game.shots.push({position:game.player.clone(),velocity,id,age:0,player:true})
   } else trace(game,scene,new Ray(game.player,aim),id,90)
 }
@@ -219,6 +224,7 @@ function trace(game,scene,ray,id,limit) {
     effect(game,event.items,pos,event.duration)
     for(const item of event.items.flatMap(i=>i.children||[i])) if(item.splash) {
       const {u,f}=item.splash
+      if(f[2]<0) continue
       for(const e of game.enemies) {
         const dist=pos.distanceTo(e.position)
         if(e.state!=='idle'&&dist<f[1]) hitEnemy(game,e,Math.ceil(u[0]*(1-dist/f[1])))
@@ -307,12 +313,13 @@ function monsterTick(game,scene) {
   })
 }
 
-function resume(game) {
+function resume(game,scene) {
   game.player.copy(game.checkpoint.position)
   game.yaw=game.checkpoint.yaw*Math.PI*2
   game.pitch=game.vy=0
-  game.health=game.values[0]=100
-  game.values[4]=Math.max(200,game.values[4])
+  game.velocity.set(0,0,0)
+  game.health=game.values[0]=game.movement?scene.settings.u[0]:100
+  game.values[4]=Math.max(game.movement?scene.settings.u[8]:200,game.values[4])
   game.shots.length=0
   game.effects.length=0
   for(const e of game.enemies) if(e.life>0) Object.assign(e,makeEnemy(e.item))
@@ -329,16 +336,25 @@ function step(game,scene,keys) {
   const axis=(a,b)=>Number(keys.has(a))-Number(keys.has(b))
   game.yaw+=axis('ArrowRight','ArrowLeft')*dt*2
   game.pitch=Math.max(-1.52,Math.min(1.52,game.pitch+axis('ArrowUp','ArrowDown')*dt))
-  const delta=new V(axis('KeyD','KeyA'),0,axis('KeyW','KeyS')).normalize()
-    .applyAxisAngle(up,game.yaw).multiplyScalar(dt*(keys.has('ShiftLeft')?11:6))
+  const delta=new V(axis('KeyD','KeyA'),0,axis('KeyW','KeyS'))
+  const f=game.movement
+  if(f) {
+    const grounded=p.y<=(floorAt(scene,p,game)??p.y)+.01
+    const friction=1-f[grounded?18:19]
+    delta.x*=f[25]
+    delta.z*=f[delta.z>=0?26:27]
+    delta.applyAxisAngle(up,game.yaw)
+    delta.copy(game.velocity.multiplyScalar(friction).add(delta))
+    game.vy*=friction
+  } else delta.normalize().applyAxisAngle(up,game.yaw).multiplyScalar(dt*(keys.has('ShiftLeft')?11:6))
   for(const k of ['x','z']) {
     const before=p[k]
     p[k]+=delta[k]
-    if(floorAt(scene,p,game)===null) p[k]=before
+    if(floorAt(scene,p,game)===null) {p[k]=before;game.velocity[k]=0}
   }
   const ground=floorAt(scene,p,game)??p.y
-  if(keys.has('Space')&&p.y<=ground+.01) game.vy=7
-  game.vy-=dt*19
+  if(keys.has('Space')&&p.y<=ground+.01) game.vy=f?f[28]/dt:7
+  game.vy-=f?f[17]/dt:dt*19
   p.y+=dt*game.vy
   if(p.y<=ground) {p.y=ground;game.vy=0}
   if(scene.campaign && delta.lengthSq() && !game.vy && (game.stepTime+=dt)>=.5) {
@@ -365,7 +381,7 @@ function step(game,scene,keys) {
   monsterTick(game,scene)
   game.press=''
   if(!game.health) {
-    if(scene.campaign||scene.spawns.length>1) resume(game)
+    if(scene.campaign||scene.spawns.length>1) resume(game,scene)
     else game.ended='Game over'
   }
 }

@@ -45,15 +45,16 @@ export function lampGlow(renderer) {
 
 // One input texture per connected IPP branch. Keep render targets between
 // frames and release them when the editor switches to another graph.
-export function compositor(renderer,level) {
+export function compositor(renderer,level,material) {
   const targets=[],quad=new T.PlaneGeometry(2,2),camera=new T.Camera()
   const mat=new T.ShaderMaterial({
     depthTest:false,depthWrite:false,toneMapped:!!level.post,
-    uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','center','radius','amount','steps'].map(k=>[k,{value:null}])),
+    uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','center','radius','amount','steps','rect','uvRect'].map(k=>[k,{value:null}])),
     vertexShader:'varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader:`
       uniform sampler2D a,b,c;
       uniform vec2 pixel,center;
+      uniform vec4 rect,uvRect;
       uniform vec3 tint,gain;
       uniform int kind,mode,steps;
       uniform float radius,amount;
@@ -89,6 +90,39 @@ export function compositor(renderer,level) {
         if(kind==230) y=combine(x,tint)*gain;
         if(kind==231) y=combine(x,texture2D(b,v).rgb)*gain;
         if(kind==232) y=mix(texture2D(b,v).rgb,texture2D(c,v).rgb,x);
+        if(kind==233) {
+          if(mode==1) y=vec3(0.);
+          vec2 q=(vec2(v.x,1.-v.y)-rect.xy)/rect.zw;
+          if(all(greaterThanEqual(q,vec2(0.))) && all(lessThanEqual(q,vec2(1.)))) {
+            vec4 layer=texture2D(b,uvRect.xy+q*uvRect.zw);
+            y=mix(y,layer.rgb*tint,layer.a*amount);
+          }
+        }
+        if(kind==236) {
+          // Exec_IPP_HSCB uses squared contrast. Apply the same HSV
+          // adjustment as Bitmap_HSCB after the brightness transfer.
+          vec3 rgb=pow(max(x,vec3(0.)),vec3(center.x*center.x))*center.y;
+          float hi=max(max(rgb.r,rgb.g),rgb.b),lo=min(min(rgb.r,rgb.g),rgb.b);
+          float d=hi-lo,h=0.;
+          if(d>0.) h=hi==rgb.r?(rgb.g-rgb.b)/d:hi==rgb.g?2.+(rgb.b-rgb.r)/d:4.+(rgb.r-rgb.g)/d;
+          vec3 k=mod(vec3(h+6.*radius)-vec3(0.,2.,4.),6.);
+          y=vec3(hi)-d*amount*clamp(min(k,6.-k)-1.,0.,1.);
+        }
+        if(kind==237) {
+          // updateJPEGFilterKernel (geneffectipp.cpp) and effect_jpeg.psh.
+          // Each phase has four nonzero taps within the seven-pixel window.
+          vec2 axis=mode==0?vec2(1.,0.):vec2(0.,-1.);
+          float phase=mod(floor(dot(vec2(v.x,1.-v.y)/pixel,abs(axis))),4.);
+          vec4 weights=phase==0.?vec4(1.125,-.125,.125,-.125)
+            :phase==1.?vec4(.25,1.25,-.25,-.25)
+            :phase==2.?vec4(-.25,-.25,1.25,.25)
+            :vec4(-.125,.125,-.125,1.125);
+          y=vec3(0.);
+          for(int j=0;j<4;j++) {
+            float w=mix(float(float(j)==phase),weights[j],amount);
+            y+=clamp(w,-2.,2.)*texture2D(a,v+(float(j)-phase)*pixel*axis).rgb;
+          }
+        }
         gl_FragColor=vec4(y,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -158,6 +192,8 @@ export function compositor(renderer,level) {
       return t
     }
     function copy(a,b,output) {
+      mat.uniforms.rect.value=new T.Vector4()
+      mat.uniforms.uvRect.value=new T.Vector4()
       mat.uniforms.pixel.value=new T.Vector2()
       mat.uniforms.center.value=new T.Vector2()
       mat.uniforms.tint.value=new T.Vector3()
@@ -176,16 +212,32 @@ export function compositor(renderer,level) {
       if(cache.has(node)) return cache.get(node)
       const {op}=node,code=op.code
       const inputs=node.inputs.map(run)
-      const f=animate(op,[Array(4).fill(time)],level.splines),u=new Uint32Array(f.buffer,f.byteOffset,f.length)
+      const f=animate(op,[Array(4).fill(time*(level.bpm||60)/60)],level.splines),u=new Uint32Array(f.buffer,f.byteOffset,f.length)
       const a=inputs[0]||src
       const output=node===level.post?null:target([1,.5,.25][u[0]]||1)
       const params={
         a:a.texture,b:(inputs[1]||src).texture,c:(inputs[2]||src).texture,
+        rect:new T.Vector4(),uvRect:new T.Vector4(),
         kind:code,mode:u[code===230?2:1],pixel:new T.Vector2(1/a.width,1/a.height),
         center:new T.Vector2(f[4]||0,f[5]||0),steps:Math.min(32,2**u[1]),
         tint:rgb(u[1]),gain:rgb(u[code===229?2:3]).multiplyScalar(4),
         radius:f[code===228?2:1],amount:code===227?f[2]:code===228?f[3]:code===231?u[2]/255:(u[1]>>>24)/255
       }
+      if(code===233) {
+        const layer=material(op.links[0])
+        function rectangle(offset,flag) {
+          const [x,y,w,h]=f.slice(offset,offset+4)
+          return u[10]&flag?new T.Vector4(x-w/2,y-h/2,w,h):new T.Vector4(x,y,w-x,h-y)
+        }
+        params.rect=rectangle(1,16)
+        params.uvRect=rectangle(5,32)
+        params.b=layer.map||a.texture
+        params.tint.set(layer.color.r,layer.color.g,layer.color.b)
+        params.amount=layer.map?layer.opacity:0
+        params.mode=u[10]&1
+      }
+      if(code===236) params.center.set(f[3],f[4])
+      if(code===236||code===237) params.amount=f[2]
       for(const key in params) mat.uniforms[key].value=params[key]
       renderer.setRenderTarget(output)
       renderer.render(mesh,camera)

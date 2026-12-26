@@ -64,6 +64,14 @@ Start with one **BITMAP** source at a time. Double-click it to preview the patte
 
 Changing **Seed** rearranges the pattern while preserving the other controls. Reuse a seed to reproduce a particular pattern.
 
+### Brickwork, warping and imported images
+
+Add **BITMAP / Bricks**. Increase **Count X** for narrower stones or **Count Y** for more courses. Change **Side** to stagger adjacent rows. The first two colors control variation between stones. **Color Joints** controls the mortar. Try **Bulge** underneath it with Warp set to 0.6. The center magnifies while the corners remain in place.
+
+Put **Unwrap** below Bricks to turn a row into a ring. **Paste** takes a background on the left and a foreground on the right. Set Size X and Y to 0.25 and Position X and Y to 0.5 to place a small foreground in the center.
+
+For a local image, add **Import** and choose a file. The web editor embeds a BMP in the operator, limiting each dimension to 1024 pixels. The texture preview samples it on a square grid. Put **Export** at the bottom and click **Export PNG** to download a 512 × 512 image.
+
 ### Combine the stone and noise
 
 1. Put the **Cell** recipe beside **Perlin**. Set Perlin Frequency to 2, Octaves to 4, Fadeoff to 0.55, Seed to 10 and its colors to `#607080` and `#ffffff`.
@@ -139,6 +147,14 @@ Choose the operation according to what needs to change. Use **Wireframe** to see
 
 For a more complex model, build each distinct part separately. A chair can use one scaled cube for a seat, a second for the back, and a leg copied twice along X and then twice along Z. Combine the branches with Add and place the final Transform below it. Add groups the parts and preserves their intersecting faces. For a doorway, build two posts and a lintel around the opening. The web palette has no general Boolean cutter or freehand vertex editor.
 
+### Cut a mesh and grow a selection
+
+Place **Cut** below a Cube. At zero rotation and offset, it keeps the half with positive X. Set **Close** to 1 to fill the opening. The web version caps separate loops independently. Inspect cuts through hollow shapes in wireframe.
+
+On a separate Cube, stack **SelectFace → Select Grow → Extrude**. SelectFace sets mask 1 on one polygon. Select Grow reads mask 1 and expands it across each shared edge. At Amount 1 on a simple cube, the selection covers five faces. Set the extrusion mask to 1. **Select Logic** combines two masks by union, intersection or exclusive OR with Operation 0, 1 or 2.
+
+**MINMESH** is another family of mesh operators. It uses a single selection bit. Use **← Mesh** (shown as `<- Mesh`) to pass a Mesh result to this family. Start with **MINMESH / Cube → Transform → Multiply** to compare the parameters. The [coverage table](operators.md#minmesh) lists which operations are available.
+
 ### Choose which edges stay sharp
 
 Imagine that you want a sharp rim where a cylinder meets its caps, while the sides stay smooth. The cylinder already marks its caps with face mask 1. Set **Crease → Select** to 1, **What** to **Normal** and **Type** to **Border**. To round that rim again, add **UnCrease** with the same settings. The shape and the number of faces stay the same.
@@ -175,9 +191,29 @@ Restore Count 8. For a ten-second loop, try 0.1 turns/s and 0.3 cycles/s. Multip
 
 Give each independently moving branch its own Transform. A Transform below Add moves the whole assembly. A Delay below Transform can supply the animation variable from a switch. The [door example](game-development.md#4-build-the-door) shows how.
 
-The slider displays a 60-second window when the preview uses **Time** or a scheduled event. It stays hidden during gameplay and when previewing a game level. To inspect the motion of a switch-driven door, double-click its animated **Transform** above **Delay**.
+The slider displays at least 60 seconds and extends to the last scheduled event when the preview uses **Time** or a scheduled event. It stays hidden during gameplay and when previewing a game level. To inspect the motion of a switch-driven door, double-click its animated **Transform** above **Delay**.
 
-The web expression editor supports linear, sine, cosine, pulse and ramp functions. Imported documents can contain more complex expressions and splines.
+The simple expression controls handle common waveforms. Open **Animation stack** for the complete instruction list. Saving a stack on a static operator preserves the instructions. The browser currently evaluates stacks on scene controls, cameras, lights, the viewport and supported image passes. It does not rebuild a mesh or bitmap every frame.
+
+### Schedule a shot
+
+Choose **New → Blank**. Stack **MESH / Cube → SCENE / Transform → ANY / Time**. Name the Time operator Shot. Use **Output** to see the result of scheduling it. The cube stays hidden until Shot has an active timeline event.
+
+1. Open **Timeline**, set BPM to 120 and click **+ Event**. Select Shot, start 2, stop 6 and line 0. Click **Apply**.
+2. Select the Transform. Add a simple **Time** expression for **Rotate Y** with multiplier 1.
+3. Pause the preview and drag the time slider. The cube appears at one second, completes a turn over two seconds, and disappears at three seconds.
+
+The timeline measures beats. The slider measures seconds. Outside an event the variable **Time** counts beats from the start. In an event it normally advances from 0 to 1. Reverse the interval endpoints to play backward. In version 14, **Keep parent time** preserves the incoming value of **Time**.
+
+Drag bars to move them. Use the numeric fields for precise timing. **Time** uses the first active event. **Event** makes a separate instance for each overlapping event. **EventTime** also shows the scene outside an event, with time held at 0 before the first event and 1 after it. The line determines where the bar appears in the editor.
+
+### Draw the movement
+
+1. Open **Splines** and add a spline. Name it Lift. Set interpolation to Linear. Click **+ Key**. Set the three time/value pairs to `0 / 0`, `0.5 / 2`, and `1 / 0`. Click **Apply**.
+2. Select the Transform from the shot and open **Animation stack**. Select the first block, add a **loadvar** block and move it into an empty column at row 0. Choose Time. Place **spline** below it and choose Lift. Finish with **storeparaf**. Set Parameter to Translate Y and leave only x checked. Click **Apply**.
+3. Seek to two seconds. The cube is at the top of its path. Change the interpolation to Cubic to round the peak or Step to jump between values. Double-click the curve graph to insert another key. Drag a square to move a key.
+
+A stack reads overlapping blocks in the preceding row, from left to right. A wide **add** block reads two neighboring columns. A **scalar** under an existing result multiplies by its value by default. For a three-channel spline, target Translate X and check x, y and z to write three consecutive parameter words. For different motion on each event, select its **Event spline** in Timeline and use **eventspline** in the stack.
 
 ### Set the starting view
 
@@ -244,7 +280,7 @@ Save your room. Open **New → Game** to inspect the template. Find **Hunter** a
 <a id="operators"></a>
 ## 7. Choose an operator
 
-The group tells you what kind of data you are editing. For example, **BITMAP / Blur** softens a texture before it reaches a model. **IPP / Blur** processes a rendered image. Some imported projects contain additional operators and parameters with limited browser support.
+The group tells you what kind of data you are editing. For example, **BITMAP / Blur** softens a texture before it reaches a model. **IPP / Blur** processes a rendered image. See [all registered operators](operators.md) for the full list and current implementation limits.
 
 | Group | Operators | Use |
 | --- | --- | --- |
@@ -261,7 +297,7 @@ The group tells you what kind of data you are editing. For example, **BITMAP / B
 | Scene assembly | Add, Transform, Multiply, Light, Delay | Collect branches, place them, repeat them, illuminate them or move them over time. |
 | Game and collision | Respawn, CollCube, AutoColl, Event, State, Monster | Set the starting view, define walkable space and obstacles, and add objectives and opponents. |
 | Demo cameras | Camera, Master Camera, Viewport | Set an opening shot, animate the camera and render the scene. |
-| Image effects (IPP) | Blur, Crashzoom, Sharpen, Color, Merge, Mask | Process a rendered frame. In imported projects, follow the inputs to find the source viewport. |
+| Image effects (IPP) | Blur, Crashzoom, Sharpen, Color, Merge, Mask, HSCB, Layer2D, JPEG | Process a rendered frame. In imported projects, follow the inputs to find the source viewport. |
 | References | Store, Load | Read a named output from an embedded Werk document. |
 
 ## 8. Save, reopen and diagnose problems

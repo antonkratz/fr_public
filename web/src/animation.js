@@ -79,6 +79,14 @@ export function animate(op,vars,curves,eventCurve) {
     else if(c===27) v=zero.map((_,i)=>a.reduce((sum,x,j)=>sum+x*(vars[28+j]?.[i]??+(i===j)),0))
     else if(c===28) v=four(fract(Math.sin(Math.floor(fract(a[0])*65536))*43758.5453))
     else if(c===29) v=a.map(x=>ease(x,value))
+    else if(c===30) {
+      const [start,end]=value.map(x=>Math.min(255,Math.max(0,Math.trunc(x)))/256)
+      v=a.map(x=>x<=start?0:x>=end?1:(x-start)/(end-start))
+    }
+    else if(c===31) v=a.map((x,i)=>Math.pow(x,b[i]))
+    // KA_LOG2 in kdoc.cpp multiplies the natural log by ln(2).
+    else if(c===32) v=a.map(x=>Math.log(x)*Math.LN2)
+    else if(c===33) v=a.map(x=>2**x)
     else if(c>=128) {
       const type=c>>4
       if(type===8) vars[p]=(vars[p]||zero).map((x,i)=>c&(1<<i)?a[i]:x)
@@ -122,9 +130,14 @@ export function delay(state,op,switches,vars,dt) {
   return y
 }
 
-export function eventVars(event,beat) {
+// werkkzeug3/kdoc.cpp, KOp::ExecEvent (sUSE_TIME_OF_YEAR).
+export function eventVars(event,beat,parent=[]) {
   const {start,stop,interval:[a,b],srt,color}=event
-  const progress=(beat-start)/(stop-start||1)
-  return [four(a+(b-a)*progress),four(event.velocity),four(event.modulation),four(event.select),
-    ...[0,3,6].map(i=>[...srt.slice(i,i+3),0]),zero.map((_,i)=>((color>>>(i*8))&255)/255)]
+  const progress=start<stop?Math.max(0,Math.min(1,(beat-start)/(stop-start))):0
+  const select=four(event.select)
+  const now=new Date(),year=now.getUTCFullYear(),jan1=Date.UTC(year,0,1)
+  select[3]=(now-jan1)/(Date.UTC(year+1,0,1)-jan1)
+  return [event.flags&1?parent[0]??four(beat):four(a+(b-a)*progress),four(event.velocity),four(event.modulation),
+    select,
+    ...[0,3,6].map(i=>[...srt.slice(i,i+3),0]),zero.map((_,i)=>((color>>>(i*8))&255)/255),...parent.slice(8)]
 }

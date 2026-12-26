@@ -78,3 +78,22 @@ dialog::backdrop {background:#0009}
 .full main {grid-template-rows:100%}
 .full section {grid-area:1/1}
 @media(max-width:760px){main{grid-template-columns:128px 1fr 195px}#filename,small,#position,#stats,#tools b,header svg{display:none}nav{flex-wrap:wrap}button,select{padding:2px}#add{width:110px}#summary{font-size:10px}}
+
+dialog.author {width:950px;max-width:96vw;padding:4px;border-radius:0}
+.author h2,.author footer {padding:5px}
+.author nav {flex-wrap:wrap}
+.author nav label {display:flex;margin:0}
+.author nav input {width:70px}
+.author nav select {max-width:35vw}
+.author footer span {flex:1}
+.workspace {display:grid;grid-template-columns:minmax(0,1fr) min(280px,40%);height:min(56vh,490px)}
+.pan,.fields {overflow:auto}
+.fields {padding:8px}
+.fields .row label {grid-template-columns:1fr;min-width:0;margin:1px 0}
+.board {position:relative;height:100%;background-color:#494949;background-image:linear-gradient(#636363 1px,transparent 1px),linear-gradient(90deg,#636363 1px,transparent 1px);background-size:10% 10%}
+.pan {background:#494949}
+.board button,.board small {position:absolute;white-space:nowrap;overflow:hidden;max-width:none;touch-action:none}
+.board small {margin:4px;color:#eee}
+.board button {background:#c7e1df;text-overflow:ellipsis;text-align:left}
+.board button.chosen {background:var(--orange);z-index:1}
+.board canvas {touch-action:none;cursor:crosshair}

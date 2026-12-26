@@ -67,8 +67,8 @@ export function rig(items) {
   return nodes
 }
 
-function applyState(game,op) {
-  const [sw,val,cond,key,value]=op.u
+function applyState(game,op,u=op.u) {
+  const [sw,val,cond,key,value]=u
   const keys=['','Space','Enter','Escape','ArrowUp','ArrowDown','ArrowLeft','ArrowRight']
   if(sw && game.switches[key]===value && (!cond||game.press===keys[cond])) {
     game.switches[sw]=val
@@ -77,23 +77,35 @@ function applyState(game,op) {
 }
 
 export function pose(nodes,scene,game,dt,enemy=null,event=null) {
-  const vars=event|| (enemy?walk(enemy,scene):[[game.time,game.time,game.time,game.time]])
   const beat=game.time*(scene.bpm||60)/60
+  const vars=event?.slice()|| (enemy?walk(enemy,scene):[])
+  vars[0]??=Array(4).fill(beat)
+  vars[4]??=[1,1,1,0]
+  if(game.player) {
+    vars[8]=vars[12]=[1,1,1,0]
+    vars[9]=vars[13]=[(game.pitch||0)/(2*Math.PI),(game.yaw||0)/(2*Math.PI),0,0]
+    vars[10]=vars[14]=[...game.player.toArray(),1]
+  }
   for(const node of nodes) {
     const {item,parent,m}=node,op=item.control||item.portal
     node.visible=!parent||parent.visible
-    if(!node.visible) continue
+    if(!node.visible) {node.soundOn=false;continue}
     m.copy(item.m)
     if(parent) m.premultiply(parent.m)
     const v=(parent?.vars||vars).slice()
+    node.curve=parent?.curve
     node.vars=v
+    if(op.program?.some(a=>a.byte===27)) for(let i=0;i<4;i++) v[28+i]=m.elements.slice(4*i,4*i+4)
     if(item.delay) node.amount=delay(node,item.delay,game.switches,v,dt)
-    const u=op.u, f=animate(op,v,scene.splines,parent?.curve)
+    const f=animate(op,v,scene.splines,parent?.curve),u=f===op.f?op.u:new Uint32Array(f.buffer,f.byteOffset,f.length)
     switch(op.code) {
-      case 5: case 6: {
-        const event=scene.timeline?.find(e=>(e.name===op.name||e.index===op.id)&&beat>=e.start&&beat<e.stop)
-        node.visible=!!event
-        if(event) { node.vars=eventVars(event,beat); node.curve=event.curve }
+      case 5: case 6: case 22: {
+        const matches=e=>!e.disabled&&(e.index===op.id||e.name&&e.name===op.name)
+        const active=e=>beat>=e.start&&beat<e.stop
+        const event=item.event?(active(item.event)?item.event:null):scene.timeline?.find(e=>matches(e)&&active(e))
+        node.visible=!!event||op.code===22
+        if(event) {node.vars=eventVars(event,beat,v);node.curve=event.curve}
+        else if(op.code===22) v[0]=Array(4).fill(+!!scene.timeline?.some(e=>matches(e)&&beat>=e.stop))
         break
       }
       case 7: {
@@ -104,7 +116,8 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
         if(node.visible) {
           const e={start:node.start,stop:node.start+f[3],interval:[0,1],velocity:f[5],
             modulation:f[6],select:u[7],srt:f.slice(8,17),color:u[17]}
-          node.vars=eventVars(e,beat)
+          node.vars=eventVars(e,beat,v)
+          node.curve=op.curves?.[0]
           if(u[4]&4) node.vars[6]=[...new V().setFromMatrixPosition(m).toArray(),1]
         }
         break
@@ -119,7 +132,20 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
         else if(match) game.switches[u[3]]=6-dest
         break
       }
-      case 11: applyState(game,op);break
+      case 11: applyState(game,op,u);break
+      case 12: {
+        if(event||enemy) break
+        const value=game.switches[u[0]]
+        const on=u[1]===0xffffffff?node.previous!==undefined&&value!==node.previous:value===u[1]&&f[2]>0
+        node.previous=value
+        if(on&&(!node.soundOn||f[5]>0&&game.time-node.played>=f[5])&&game.sounds.length<32) {
+          const d=f[6]>0?new V().setFromMatrixPosition(m).distanceTo(game.player)/f[6]:0
+          game.sounds.push({id:u[3],volume:10**(-f[4]/20)/(1+d)})
+          node.played=game.time
+        }
+        node.soundOn=on
+        break
+      }
       case 14:
         if(game.press==='ArrowUp' && u[2]&1) game.switches[u[0]]--
         if(game.press==='ArrowDown' && u[2]&1) game.switches[u[0]]++
@@ -127,12 +153,31 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
         break
       case 0x0f: node.lens=f;break
       case 0xc0: case 0xc3: case 0xc6: m.multiply(srt(f));break
+      case 0xc2: {
+        v[3]=Array(4).fill(item.index)
+        node.visible=item.index<u[9]
+        // Each copy sees the same accumulated transform as Exec_Scene_Multiply.
+        const step=srt(f)
+        for(let i=item.index;i;i>>=1) {
+          if(i&1) m.multiply(step)
+          step.multiply(step)
+        }
+        break
+      }
+      case 0xc4:
+        m.multiply(new M().makeTranslation(f[3],f[4],f[5]))
+        node.light=u[8]&0xffffff
+        node.power=f[9]
+        node.range=f[10]
+        break
       case 0xc5: {
         const a=[1,1,1,0,0,0,0,0,0],r=k=>hash(item.index,k,u[2])*2-1
         for(let k=0;k<3;k++) {
           a[3+k]=r(k)*f[6+k]+game.time*f[9+k]*f[12]
           a[6+k]=r(k+3)*f[3+k]+item.index*f[13+k]
         }
+        v[3]=Array(4).fill(item.index)
+        v[11]=Array(4).fill(item.index/Math.max(1,u[1]-1))
         m.multiply(srt(a))
         break
       }

@@ -1,16 +1,18 @@
+import {coverage} from './coverage.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync,readdirSync} from 'node:fs'
 import {Vector3,Scene,Mesh,MeshBasicMaterial,PerspectiveCamera,PlaneGeometry,Color,DataTexture,PointLight} from 'three'
 import {fits} from './src/page.js'
-import {readWerk,changeWerk} from './src/werk.js'
+import {animate} from './src/animation.js'
+import {readWerk,changeWerk,defaultOutput,reviseWerk,editString} from './src/werk.js'
 import {bounds,compile} from './src/geometry.js'
 import {defaults,expression,stackProject,fromStore,template,projectDoc,openProject,writeProject} from './src/projects.js'
 import {createGame,fire,tick,floorAt} from './src/game.js'
 import {demoCamera,applyCamera,cameraPose} from './src/camera.js'
 import {zoneOrigin,updateScripts} from './src/runtime.js'
 import {visibleSectors,surfaces,viewport} from './dist/view.js'
-import {bitmapReader,materialMap} from './src/bitmap.js'
+import {bitmapReader,materialMap,bitmapFile} from './src/bitmap.js'
 import {softwareRenderer} from './src/software.js'
 import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
 import {introSequence,loadShot} from './src/intro.js'
@@ -1021,4 +1023,213 @@ test('standalone pages embed the same binary, assets and module graph',()=>{
         assert.ok(imports[name],name)
     }
   }
+})
+
+test('both branches have native readers, including v14, nested demos and anonymous outputs',()=>{
+  const path='../werkkzeug3/data/'
+  const files=readdirSync(path,{recursive:true}).filter(s=>s.endsWith('.k'))
+  let latest=0
+  for(const file of files) {
+    const bytes=Uint8Array.from(readFileSync(path+file)).buffer
+    const d=readWerk(bytes)
+    assert.ok(defaultOutput(d),file)
+    if(d.version===14) latest++
+    if(file==='intro.k') assert.equal(compile(d,defaultOutput(d)).previewTime,true)
+    if(file==='default.k') {
+      const op=d.ops.find(o=>o.program.length)
+      const edited=reviseWerk(d,{op,program:[...op.program,{x:1,y:1,width:1,byte:30,value:[.125,.875]}]})
+      assert.deepEqual(edited.ops[op.id].program.at(-1).value,[.125,.875])
+      assert.deepEqual(reviseWerk(edited,{op:edited.ops[op.id],program:op.program}).buffer,bytes)
+      const changed=reviseWerk(d,{timeline:[...d.timeline,{...d.timeline[0],flags:1}],bpm:130})
+      assert.equal(changed.bpm,130)
+      assert.equal(changed.timeline.at(-1).flags,1)
+      const curves=reviseWerk(changed,{splines:[...changed.splineList,{name:'test',kind:0,page:0,keys:[[[0,1]]],interpolation:2}]})
+      assert.equal(curves.splines.get('test').keys[0][0][1],1)
+      assert.deepEqual(new Uint8Array(curves.buffer,curves.layout.blobs),new Uint8Array(changed.buffer,changed.layout.blobs))
+    }
+  }
+  assert.ok(latest>=8)
+  assert.equal(Object.keys(classes).length,218)
+})
+
+function stack(codes) {
+  return projectDoc({version:1,stacked:true,nodes:codes.map((code,y)=>({
+    name:'N'+y,code,x:0,y,width:3,values:[...defaults.get(code)],inputs:[]
+  }))},classes)
+}
+const cue={name:'N2',index:2,start:2,stop:6,line:0,velocity:.7,modulation:.4,select:3,
+  interval:[.25,.75],color:0xff00ffff,srt:[1,1,1,0,0,0,0,0,0],curve:'path',flags:0,disabled:0}
+
+test('v14 stores every animation constant kind, event intervals, page splines and BPM',()=>{
+  const m=stack([0x81,0xc3,6]).custom
+  m.timeline=[cue,{...cue,start:3,flags:1},{...cue,disabled:1}]
+  m.bpm=120
+  m.splines=[{name:'path',page:0,kind:0,interpolation:1,keys:[[[0,0],[1,2]],[[0,1],[1,0]]]}]
+  m.nodes[1].program=[2,26,0x91].map((byte,y)=>({byte,param:byte===0x91?6:0,x:0,y,width:1,auto:0}))
+  const constants=[[22,[1,2,3,4]],[23,0xff00bb22],[24,[2]],[25,'path'],[29,[.25,.25]],[30,[.125,.75]]]
+  constants.forEach(([byte,value],x)=>m.nodes[1].program.push({byte,value,x:x+1,y:0,width:1,param:0,auto:0}))
+  const bytes=writeProject(projectDoc(m,classes),classes),d=openProject(bytes,classes)
+  assert.equal(d.version,14)
+  assert.deepEqual(writeProject(d,classes),bytes)
+  const scene=compile(d,d.root),game=createGame(scene,{position:new Vector3(),zone:0,yaw:0})
+  assert.equal(scene.items.length,2)
+  game.time=2
+  updateScripts(scene,game,0)
+  assert.equal(game.nodes[1].m.elements[12],1)
+  assert.equal(game.nodes[3].vars[0][0],4)
+  assert.equal(game.nodes[3].curve,'path')
+  game.time=3
+  updateScripts(scene,game,0)
+  assert.ok(game.nodes.every(n=>!n.visible))
+})
+
+test('native timeshift, pow2 and log2 instructions',()=>{
+  const op=stack([0xc3]).ops[0]
+  op.program=[24,30,33,32,145].map((byte,y)=>({byte,x:0,y,width:1,param:6,value:byte===30?[64,192]:[.5]}))
+  assert.ok(Math.abs(animate(op,[])[6]-.5*Math.LN2**2)<1e-6)
+})
+
+test('EventTime holds the first and last poses across seeks',()=>{
+  const project=stack([0x81,0xc3,22]).custom
+  project.timeline=[cue]
+  project.nodes[1].program=expression(6,2)
+  const d=projectDoc(project,classes),scene=compile(d,d.root)
+  const game=createGame(scene,{position:new Vector3(),zone:0,yaw:0})
+  for(const [time,x] of [[8,2],[0,0],[4,1]]) {
+    game.time=time
+    updateScripts(scene,game,0)
+    assert.equal(game.nodes[1].m.elements[12],x)
+  }
+})
+
+test('MinMesh and Mesh creation, polygon selection, mask logic, growth and clipping',()=>{
+  for(const code of [0x101,0x102,0x103,0x104,0x105]) {
+    const d=stack([code,0x120,0x12a])
+    assert.ok(compile(d,d.root).items[0].geo.index.count)
+  }
+  const selected=stack([0x81,0xa9,0xa1])
+  const item=compile(selected,selected.root).items[0]
+  assert.equal(item.faces.filter(x=>x===7).length,2)
+  const grown=stack([0x81,0xa9,0xa2])
+  assert.equal(compile(grown,grown.root).items[0].faces.filter(x=>x&1).length,10)
+  const cut=stack([0x81,0x8d])
+  cut.ops[1].u[3]=1
+  const g=compile(cut,cut.root).items[0].geo
+  g.computeBoundingBox()
+  assert.equal(g.boundingBox.min.x,0)
+  assert.equal(g.boundingBox.max.x,.5)
+  assert.ok(g.attributes.position.array.every(Number.isFinite))
+})
+
+test('embedded BMP survives .k, and bitmap transforms operate on pixels',()=>{
+  const pixels=Uint8Array.of(3,4,5,255,6,7,8,255,9,10,11,255,12,13,14,255)
+  const image=bitmapFile({width:2,height:2,data:pixels})
+  const p=stack([0x3a,0x3e,0x33,0x33]).custom
+  p.nodes[0].image=Buffer.from(image).toString('base64')
+  p.nodes[3].values[0]=1
+  const bytes=writeProject(projectDoc(p,classes),classes),d=openProject(bytes,classes)
+  assert.deepEqual(writeProject(d,classes),bytes)
+  const read=bitmapReader(d,2)
+  assert.deepEqual([...read(d.ops[1])],[...pixels])
+  // The web bitmap cache rounds each wavelet pass to eight bits.
+  assert.notDeepEqual([...read(d.ops[2])],[...pixels])
+  assert.ok(read(d.ops[3]).every((v,i)=>Math.abs(pixels[i]-v)<=2))
+  const bricks=stack([0x3d,0x3c])
+  const tile=bitmapReader(bricks,64)
+  assert.ok(new Set(tile(bricks.ops[0])).size>24)
+  assert.notDeepEqual(tile(bricks.ops[1]),tile(bricks.ops[0]))
+})
+
+test('authored game settings and weapon links work without the bundled level',()=>{
+  const p=stack([16,18,0x81,6]).custom
+  p.nodes[1].links=['N3']
+  p.nodes[1].values=[1]
+  p.nodes[2].y=4
+  p.nodes[3].y=5
+  p.nodes[0].values[0]=71
+  p.nodes[0].values[40]=.5
+  const d=openProject(writeProject(projectDoc(p,classes),classes),classes)
+  const scene=compile(d,d.root),game=createGame(scene,scene.spawns[0])
+  assert.equal(game.health,71)
+  assert.ok(scene.events[1][0].items[0].geo)
+  fire(game,scene)
+  assert.equal(game.reload,.5)
+})
+
+test('binary string edits preserve references and every following section',()=>{
+  const d=readWerk(read('intro.k')),event=d.names.get('event1')
+  const renamed=editString(d,event,'name',0,'a much longer cue')
+  assert.equal(renamed.timeline[0].name,'a much longer cue')
+  assert.deepEqual(editString(renamed,renamed.ops[event.id],'name',0,'event1').buffer,d.buffer)
+  const load=d.ops.find(o=>o.code===1&&o.links[0])
+  const changed=editString(d,load,'links',0,'new reference')
+  assert.equal(changed.ops[load.id].links[0],'new reference')
+  assert.deepEqual(editString(changed,changed.ops[load.id],'links',0,load.links[0]).buffer,d.buffer)
+})
+
+test('Multiply supplies Select per copy and animated lights inherit the scene transform',()=>{
+  const p=stack([0xc4,0xc3,0xc2]).custom
+  p.nodes[0].program=expression(9,2,undefined,3)
+  p.nodes[1].program=expression(6,3,undefined,3)
+  const d=projectDoc(p,classes),scene=compile(d,d.root)
+  const game=createGame(scene,{position:new Vector3(),zone:0,yaw:0})
+  const lights=game.nodes.filter(n=>n.item.animatedLight)
+  assert.deepEqual(lights.map(n=>n.power),[0,2,4,6])
+  assert.deepEqual(lights.map(n=>n.m.elements[12]),[0,5,10,15])
+})
+
+test('every Add operator entry can be saved and reopened, and the coverage list matches',()=>{
+  assert.equal(coverage(classes),readFileSync('docs/operators.md','utf8'))
+  for(const code of defaults.keys()) {
+    const d=stack([code]),bytes=writeProject(d,classes),loaded=openProject(bytes,classes)
+    assert.equal(loaded.ops[0].conv,classes[code].conv)
+    assert.equal(loaded.ops[0].u.length,classes[code].conv&255)
+    assert.deepEqual(writeProject(loaded,classes),bytes,classes[code].name)
+  }
+})
+
+test('renaming a spline updates event, instruction and operator references in native documents',()=>{
+  const p=stack([0x81,0xc3,5,7]).custom
+  p.timeline=[cue]
+  p.nodes[1].program=[{x:0,y:0,width:1,byte:25,value:'path',param:0,auto:0}]
+  p.nodes[3].curves=['path']
+  p.splines=[{name:'path',page:0,kind:0,interpolation:1,keys:[[[0,0],[1,2]]]}]
+  const d=readWerk(writeProject(projectDoc(p,classes),classes))
+  function rename(doc,name) {
+    return reviseWerk(doc,{splines:[{...doc.splineList[0],name}],renames:new Map([[doc.splineList[0].name,name]])})
+  }
+  const changed=rename(d,'long curve name')
+  assert.equal(changed.timeline[0].curve,'long curve name')
+  assert.equal(changed.ops[1].program[0].value,'long curve name')
+  assert.equal(changed.ops[3].curves[0],'long curve name')
+  assert.deepEqual(rename(changed,'path').buffer,d.buffer)
+})
+
+test('PlaySample triggers on activation, respects its interval and reduces volume with distance',()=>{
+  const p=stack([12,0xc3]).custom
+  p.nodes[0].values=[0,1,1,12,0,.5,2]
+  p.nodes[1].values[6]=2
+  const d=projectDoc(p,classes),scene=compile(d,d.root)
+  const game=createGame(scene,{position:new Vector3(),zone:0,yaw:0})
+  assert.deepEqual(game.sounds,[{id:12,volume:.5}])
+  game.time=.25
+  updateScripts(scene,game,.25)
+  assert.equal(game.sounds.length,1)
+  game.time=.5
+  updateScripts(scene,game,.25)
+  assert.equal(game.sounds.length,2)
+})
+
+test('KKriegerPara applies movement in native tick units to authored levels',()=>{
+  const p=stack([16]).custom
+  p.nodes[0].values[31]=-4
+  p.nodes[0].values[30]=2
+  p.nodes[0].values[26]=.02
+  p.nodes[0].values[18]=.25
+  p.nodes[0].values[28]=.21
+  const d=projectDoc(p,classes),scene=compile(d,d.root),game=createGame(scene,scene.spawns[0])
+  tick(game,scene,new Set(['KeyW']),.02)
+  assert.ok(Math.abs(game.player.z-(-4+.02+.035))<1e-6)
+  tick(game,scene,new Set(['Space']),.01)
+  assert.ok(Math.abs(game.player.y-2.2)<1e-6)
 })

@@ -121,6 +121,132 @@ function combine(x,y,mode) {
     default: return (x+y)/2
   }
 }
+// Bitmap_Import stores the source file verbatim. Encode uncompressed BMP
+// so that the original Windows loader and the standalone player can both read it.
+export function bitmapFile({data,width,height}) {
+  const bytes=new Uint8Array(54+width*height*4),v=new DataView(bytes.buffer)
+  bytes.set([66,77])
+  for(const [i,x] of [[2,bytes.length],[10,54],[14,40],[18,width],[22,height],[26,1|(32<<16)],[34,bytes.length-54]])
+    v.setUint32(i,x,true)
+  for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+    const i=(y*width+x)*4,j=54+((height-1-y)*width+x)*4
+    bytes[j]=data[i+2]
+    bytes[j+1]=data[i+1]
+    bytes[j+2]=data[i]
+    bytes[j+3]=data[i+3]
+  }
+  return bytes
+}
+function imported(bytes,n,out) {
+  if(!bytes||bytes.length<54||bytes[0]!==66||bytes[1]!==77) return false
+  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length)
+  const w=v.getInt32(18,true),h=v.getInt32(22,true),stride=v.getUint16(28,true)/8
+  const pitch=Math.ceil(w*stride/4)*4,start=v.getUint32(10,true)
+  if(w<=0||!h||![3,4].includes(stride)||v.getUint32(30,true)||start+pitch*Math.abs(h)>bytes.length) return false
+  for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
+    const row=Math.floor(y*Math.abs(h)/n),i=4*(y*n+x)
+    const j=start+(h<0?row:h-1-row)*pitch+Math.floor(x*w/n)*stride
+    out[i]=bytes[j+2]
+    out[i+1]=bytes[j+1]
+    out[i+2]=bytes[j]
+    out[i+3]=stride===4?bytes[j+3]:255
+  }
+  return true
+}
+
+function wavelet(src,n,decode,steps) {
+  let a=Float32Array.from(src),b=new Float32Array(a.length)
+  for(let i=0;i<Math.min(steps,16)&&n>=2;i++) for(const stride of [4,4*n]) {
+    for(let j=0;j<a.length;j++) {
+      const k=Math.floor(j/stride)%n
+      if(k>=n/2) continue
+      const x=j+k*stride,y=x+stride,z=j+n/2*stride
+      if(decode) {
+        b[x]=a[z]-a[j]+128
+        b[y]=a[z]+a[j]-128
+      } else {
+        b[j]=128+(a[y]-a[x])/2
+        b[z]=(a[x]+a[y])/2
+      }
+    }
+    const swap=a
+    a=b
+    b=swap
+  }
+  return new Uint8ClampedArray(a)
+}
+
+function bricks(n,u,f,out) {
+  const repeat=1<<((u[11]>>4)&7)
+  const tx=Math.max(1,Math.min(255,u[7])),ty=Math.max(1,Math.min(255,u[8]))
+  const w=tx*repeat,h=ty*repeat
+  const heads=new Uint8Array(tx*ty)
+  for(let row=0;row<ty;row++) {
+    let lastSingle=false
+    for(let col=0;col<tx;) {
+      heads[row*tx+col]=1
+      lastSingle=(!(u[11]&4)||!lastSingle)&&hash(col,row,u[9])*255<u[10]
+      col+=lastSingle?1:2
+    }
+  }
+  const fade=(d,r,pixel)=>r<=0?1:sat(u[11]&8?1+(d-r)/pixel:d/r)
+  for(let y=0;y<n;y++) {
+    const row=Math.floor(y*h/n),dy=y*h/n-row
+    const joint=fade(Math.min(dy,1-dy),f[6]*.5,h/n)
+    for(let x=0;x<n;x++) {
+      const fx=x*w/n+(row*f[12])%2,col=Math.floor(fx),dx=fx-col
+      const j=(row%ty)*tx,first=heads[j+col%tx],next=heads[j+(col+1)%tx]
+      const coverage=Math.min(joint,fade(first?dx:1,f[5]*.5,w/n),fade(next?1-dx:1,f[5]*.5,w/n))
+      const t=hash((col+first-1+w)%w,row,u[9]+1)**f[13]
+      for(let c=0;c<4;c++) out[4*(y*n+x)+c]=mix(channel(u[4],c),mix(channel(u[2],c),channel(u[3],c),t),coverage)
+    }
+  }
+  return out
+}
+
+function remap(n,code,u,f,a,b,out,index) {
+  const paste=code===0x43,src=paste?b:a,flags=code===0x3c?u[0]>>4:0
+  const cs=Math.cos(tau*f[6]),sn=Math.sin(tau*f[6])
+  if(paste) out.set(a)
+  for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
+    const X=x/n,Y=y/n,dx=X-.5,dy=.5-Y
+    let U=X,V=Y
+    if(paste) {
+      const h=X+.5/n-f[2],k=Y+.5/n-f[3]
+      U=(h*cs-k*sn)/f[4]+.5
+      V=(h*sn+k*cs)/f[5]+.5
+      if(!(U>=0&&U<1&&V>=0&&V<1)) continue
+      U=U*f[0]-.5/n
+      V=V*f[1]-.5/n
+    } else if(code===0x3e) {
+      const t=1+f[0]*Math.sqrt(Math.max(0,1-4*(dx*dx+dy*dy)))
+      U=.5+dx/t
+      V=.5-dy/t
+    } else switch(u[0]&3) {
+      case 0: U=.5+.5*Y*Math.cos(X*tau); V=.5-.5*Y*Math.sin(X*tau); break
+      case 1: U=Math.atan2(dy,dx)/tau; if(U<0) U++; V=2*Math.hypot(dx,dy); break
+      case 2:
+        V=2*Math.max(Math.abs(dx),Math.abs(dy))
+        if(!V) U=0
+        else if(Math.abs(dx)>=Math.abs(dy)) {
+          U=.25-Y/(2*V)
+          if(dx<0) U=.75-U
+        } else {
+          U=.5-X/(2*V)
+          if(dy<0) U=1-U
+        }
+    }
+    const sx=flags&1?Math.min(n-1,n*sat(U)):n*U,sy=flags&2?Math.min(n-1,n*sat(V)):n*V
+    const tx=sx-Math.floor(sx),ty=sy-Math.floor(sy)
+    const sample=c=>paste&&u[7]&128?src[index(sx+.5,sy+.5)+c]:
+      mix(mix(src[index(sx,sy)+c],src[index(sx+1,sy)+c],tx),
+          mix(src[index(sx,sy+1)+c],src[index(sx+1,sy+1)+c],tx),ty)
+    const i=4*(y*n+x),alpha=paste&&u[7]&1?sample(3)/255:1
+    for(let c=0;c<4;c++) out[i+c]=mix(a[i+c],sample(c),alpha)
+  }
+  return out
+}
+
 export function bitmapReader(doc,n,skipped=new Set()) {
   const cache = new Map(), active = new Set()
   const zero = new Uint8ClampedArray(n*n*4)
@@ -136,17 +262,26 @@ export function bitmapReader(doc,n,skipped=new Set()) {
     if (op.name || doc.custom) cache.set(op,data)
     return data
   }
-  function render({code,u,f,links,inputs,store,text}) {
+  function render({code,u,f,links,inputs,store,text,bytes,blob,blobOffset}) {
+    if(code===0x3a) {
+      const out=zero.slice()
+      if(!imported(bytes||(blob&&new Uint8Array((doc.library||doc).buffer,blobOffset,blob)),n,out))
+        skipped.add('Import needs an embedded, uncompressed BMP')
+      return out
+    }
     if (code===1) return read(store||inputs[0]||(doc.library||doc).names.get(links[0]))
     const a = read(inputs[0])
-    if ([2,3,0x25].includes(code)) return a
-    if (code<0x21 || code>0x3b || [0x26,0x33,0x3a].includes(code)) {
+    if ([2,3,0x25,0x41].includes(code)) return a
+    if (code<0x21 || code>0x43 || [0x26,0x3a,0x3f,0x40,0x41,0x42].includes(code)) {
       skipped.add(code)
       return a
     }
     const others = inputs.slice(1).map(read)
     const b = others[0]||zero
     let out = new Uint8ClampedArray(zero.length)
+    if(code===0x33) return wavelet(a,n,u[0],u[1])
+    if(code===0x3d) return bricks(n,u,f,out)
+    if([0x3c,0x3e,0x43].includes(code)) return remap(n,code,u,f,a,b,out,index)
     if(code===0x28) {
       out.set(a)
       for(let j=0;j<Math.min(n*n*4,Math.ceil(n*n*u[2]/4096));j++) {

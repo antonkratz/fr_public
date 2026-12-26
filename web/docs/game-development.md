@@ -175,6 +175,29 @@ To create one, put **Event** below a mesh or transformed scene and name it. Set 
 
 The victory condition is part of the graph. Change the conditions feeding State to require a specific encounter, an exit pad or a combination of objectives.
 
+### Configure the player and weapons
+
+**SCENE / KKriegerPara** supplies the starting inventory and weapon settings. Put it below the level's final Add. Use one settings operator per game. The paired Life, Armor and Ammo fields hold starting and maximum amounts. Life X 75 and Life Y 100 give the player 75 health and room to collect 25 more. Respawn supplies the starting point when present. Otherwise the game uses Start Pos.
+
+In an authored game with KKriegerPara, Side Speed, Forward Speed and Backward Speed add velocity every 10 ms. Damping Ground and Damping Air remove a fraction of that velocity on each step. With Forward Speed 0.005 and Damping Ground 0.05, walking speed approaches 0.1 units per step, or 10 units per second. Increase Jump Force to jump higher. Increase Gravity Player to fall faster. The bundled campaign keeps its existing movement settings.
+
+Each bit of Weapons enables one slot. A value of 7 enables slots 0 through 2, selected with keys 1 through 3. Slot 0 has unlimited ammunition. Slots 1, 2–3, 4–5 and 6–7 consume Ammo 0, 1, 2 and 3 respectively. Weapon hits sets damage and reload time is in seconds. A zero value uses the browser defaults of 25 damage and 0.18 seconds. Set the low bit of a weapon's flags to repeat while the fire button is held.
+
+**SCENE / KKriegerEvents** connects each slot to four kinds of named Event branches. Put one KKriegerEvents below the preceding settings or events operator for each kind that you use. Choose **What** and select a named Event for the desired weapon slot.
+
+| What | What the Event supplies |
+| --- | --- |
+| Weapon optic | The model that follows the player's viewpoint. |
+| Weapon shots | The projectile and launch sound. An unassigned shot uses an instant ray in a new game. |
+| Weapon miss | The effect at the point where a shot hits a wall. |
+| Weapon hit | The effect at the point where a shot hits a monster. |
+
+For an impact effect, stack a small brightly colored mesh, **SplashDamage** and **Event**. Name the Event Impact. Set the damage and range on SplashDamage. Link Impact to Weapon hit for slot 0. The hit now damages nearby enemies. Keep these weapon events off the demo timeline. The game triggers them when it needs them.
+
+**PlaySample** reads a switch, a required switch value and an animation threshold. For a door sound, set the switch to the door's switch, the value to 1 and Animate above zero. A positive Retrigger interval repeats the sound while the condition holds. The sample number refers to an entry in the project’s sound bank. The browser currently supports only the bundled bank.
+
+The browser approximates player movement and projectiles. Some original parameters, including camera damping and weapon reflection, have no effect. See the [operator table](operators.md#scene) for current coverage.
+
 ### Keep track of the logic
 
 Write a short list of switch numbers for each level. Passage uses 10 for the shutter and portal, 11 for the exit. Reserve 0 for unconditional events, 1 for the original game state and 32–47 for checkpoints. Switches are shared by all copies of a stored section. Place triggers outside the shared section when each copy needs its own switch.
@@ -200,4 +223,4 @@ cd web
 npm run build -- ~/Downloads/Passage.k --player
 ```
 
-Copy `web/dist/player.html` before the next build replaces it. The builder embeds the project and runtime. The original Windows executable format and arbitrary authored animation scripts are outside this editor’s export capabilities.
+Copy `web/dist/player.html` before the next build replaces it. The builder embeds the project and runtime. The player evaluates supported animation stacks directly from the saved document. The builder does not create a Windows executable.

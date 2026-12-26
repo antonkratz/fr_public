@@ -15,7 +15,7 @@ function pose(f) {
 // CameraSpace and inherits the execution stack (genscene.cpp).
 export function demoCamera(level,game) {
   const vp=level.viewport?.code===0xf0?level.viewport:null
-  const f=vp&&animate(vp,[Array(4).fill(game.time)],level.splines)
+  const f=vp&&animate(vp,[Array(4).fill(game.time*(level.bpm||60)/60)],level.splines)
   const u=f&&new Uint32Array(f.buffer,f.byteOffset,f.length)
   const flags=u?u[1]:7
   const local=f?f.subarray(3,15):defaults

@@ -6,6 +6,8 @@ This is a partial reimplementation for openSUSE. It reads the original operator 
 
 Follow the [editor tutorial](docs/tutorial.md) to create textures, model and animate a rotor, and build a collection game.
 
+See [operator coverage](docs/operators.md) for creation, playback, parameter and save support.
+
 ## Run and build
 
 From the repository root, use Node.js 24 and npm. The build uses local copies of three.js. The optional soundtrack also requires g++ with C++17 and FFmpeg with libopus.
@@ -58,6 +60,7 @@ The lower pane is an operator page. Each block takes inputs from overlapping blo
 - Middle-drag to pan a page. **Compact** switches between the original cell sizes. In the preview, drag to orbit, right-drag to pan and scroll to zoom.
 - **Save** downloads the edited document. For imported files, **Use in new project** embeds the current .k document as a library in a JSON composition. Select named outputs with **Load → Library**.
 - **New** offers Blank, Game, Passage and Demo. Connect a bitmap to **Material** through Texture 1. Place **MatLink** under a mesh and select the named material. Use **Transform → Animation** to drive a parameter with an expression. **Delay** can supply a local clock from a switch.
+- **Timeline** schedules named **Time**, **Event** and **EventTime** operators in beats. **Splines** edits named curves. **Animation stack** edits the instructions on a selected operator, including those in imported documents. See the [animation tutorial](docs/tutorial.md#schedule-a-shot).
 - To save a demo viewpoint, add **SCENE → Camera** in an empty column, set **Translate Z** to `-6` and click **Output**. **Free Camera** (Z) temporarily enables orbit controls. See [Camera.k](docs/examples/Camera.k) and [the camera tutorial](docs/tutorial.md#set-the-starting-view) for animated shots, Master Camera and Viewport.
 - The coordinates use positive Y up and positive Z forward. Rotations use turns. **CollCube** mode 0 defines a navigable room and mode 1 defines a solid obstacle. **AutoColl** derives a bounding box from its input. **Respawn** sets the player’s starting position and direction in a game. Mode 2 zones link **Item Event** and **Collect Event**. **If** and **State** define the objective. **Monster** uses its first input as its model.
 
@@ -65,7 +68,7 @@ The lower pane is an operator page. Each block takes inputs from overlapping blo
 
 The WebGL player combines the level's baked vertex lighting with up to four point lights and their stencil shadows. It uses the Werk material colors and texture multiplication in byte RGB. The glow around lamps and the light that they cast on nearby surfaces are approximations. The Canvas fallback uses the same baked lighting and light ranges without stencil shadows or glow.
 
-The reader handles Werk document versions 11–13 with an optional Nova header. Tests cover all eight supplied branch documents. It reconstructs overlapping rows, bypasses, hidden operators, selected scratch pages and named loads. The class table and inspector labels come from `werkops.cpp`. Some parameters are displayed as raw words. New self-contained graphs save as version 13 `.k` documents. Older JSON projects import through a conversion step. Embedded libraries and projects with text outside Windows-1252 save as JSON. The editor saves operator placement, additions, deletions, bypass and parameter edits in the original binary format. It preserves the existing pages, animation programs and Nova data.
+The reader handles Werk document versions 11–14 with an optional Nova header. Tests read all 15 documents under `werkkzeug3/data/` and all eight under `werkkzeug3_kkrieger/data/`. It reconstructs overlapping rows, bypasses, hidden operators, selected scratch pages and named loads. The class table and inspector labels come from `werkops.cpp`. Some parameters are displayed as raw words. New self-contained graphs save as version 14 `.k` documents. Older JSON projects import through a conversion step. Embedded libraries and projects with text outside Windows-1252 save as JSON. The editor saves operator placement, additions, deletions, bypass and parameter edits in the original binary format. It preserves the existing pages, animation programs and Nova data.
 
 The browser interprets animation expressions, splines, timed events, conditional branches, delays and collision triggers. Each game instance has its own switches, moving collision boxes, collectibles and enemies. The simulation runs in 10 ms steps. Monster parameters control notice and charge distances, line of sight, movement, attack timers, hit boxes, damage, spawn conditions and switches that activate subsequent waves.
 
@@ -75,4 +78,4 @@ The level test in `test.js` walks from spawn 1 through the doors and spiral corr
 
 The build does not generate or import `.kx`, build the original Windows executable or reproduce the 96 KB packer. The optional Linux audio tool uses the repository's V2 C++ synth and a sequencer for the supplied `kkrieger6.v2m` and `effekkte_optimized.vfx`. It caches the encoded track and 25 mono clips under `.cache/`. It does not accept arbitrary V2M files.
 
-The port draws on [werkkzeug3_kkrieger](../werkkzeug3_kkrieger/LICENSE.txt) and [V2](../v2/LICENSE.txt). The build includes their applicable notices and the three.js license.
+The port draws on [werkkzeug3](../werkkzeug3/werkops.cpp), [werkkzeug3_kkrieger](../werkkzeug3_kkrieger/LICENSE.txt) and [V2](../v2/LICENSE.txt). The build includes their applicable notices and the three.js license.

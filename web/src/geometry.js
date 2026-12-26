@@ -133,23 +133,24 @@ function volume(box,mode) {
 
 // Only expose the slider when seeking the preview clock affects this output.
 // Weapon events, monster rigs and pickups run on their own clocks.
+const isPass=code=>code>=0xe2&&code<=0xe9||code===0xec||code===0xed
 function usesPreviewTime(items,timeline,used) {
   const readsTime=op=>op.program.some(a=>a.byte===2&&a.param===0)
   function timed({control:op,children,delay}) {
     if(!op) return false
-    if(op.code===5||op.code===6)
-      return timeline?.some(e=>e.name===op.name||e.index===op.id)
+    if(op.code===5||op.code===6||op.code===22)
+      return timeline?.some(e=>!e.disabled&&(e.name&&e.name===op.name||e.index===op.id))
     // Delay can replace the Time variable with its switch-driven value.
     if(delay&&((delay.u[0]>>4)&3)===0) return false
     return readsTime(op)||(op.code!==7&&children?.some(timed))
   }
   if(items.some(timed)) return true
-  for(const op of used) if((op.code===0xf0||op.code>=0xe2&&op.code<=0xe8)&&readsTime(op)) return true
+  for(const op of used) if((op.code===0xf0||isPass(op.code))&&readsTime(op)) return true
   return false
 }
 
 export function compile(doc,root) {
-  const source=doc.library||doc, stores = source.names
+  const source=doc.library||doc, stores = doc.library?new Map([...source.names,...doc.names]):source.names
   const campaign=!!stores.get('101') && (root===stores.get('101') || root===stores.get('5r2-scene-000') ||
     doc.ops.some(o=>o.store===stores.get('101')))
   let settings=campaign?stores.get('5r2-scene-000')?.inputs[0]?.inputs.find(i=>i.code===16):null
@@ -165,7 +166,7 @@ export function compile(doc,root) {
     passes.set(op,null)
     let node
     if(op.code===1) node=pipeline(op.local?op.inputs[0]:stores.get(op.links[0]))
-    else if(op.code>=0xe2&&op.code<=0xe8) {
+    else if(isPass(op.code)) {
       used.add(op)
       node={op,inputs:op.inputs.map(pipeline)}
     } else if(op.code===2||op.code===3) node=pipeline(op.inputs[0])
@@ -180,10 +181,10 @@ export function compile(doc,root) {
   // A shared input may feed both a creased and an ordinary branch.
   // Only build the logical edge graph for branches that need it.
   const edgeCache=new Map()
-  let work = 0, vertexWork = 0
+  let work = 0, vertexWork = 0, particleBudget=8192
   function visit(op,trackEdges=false) {
     if (!op) return []
-    if(op.code===0x8a||op.code===0x8b||op.code===0x94) trackEdges=true
+    if(op.code===0x8a||op.code===0x8b||[0x94,0xa1,0xa2,0xa9,0xaa].includes(op.code)||op.code===0x8c||op.code===0x12a) trackEdges=true
     const results=trackEdges?edgeCache:cache
     if (results.has(op)) return results.get(op)
     if (active.has(op) || active.size>512) throw Error('Invalid link chain at #'+op.id)
@@ -213,13 +214,19 @@ export function compile(doc,root) {
         return visit(stores.get(links[0]),trackEdges)
       case 2: case 3: return first()
       case 0xd0: case 0xd1: case 0xd3: return []
-      case 5: case 6: case 10: case 11: case 14:
+      case 6: {
+        const events=source.timeline?.filter(e=>!e.disabled&&(e.index===op.id||e.name&&e.name===op.name))||[]
+        if(!events.length) return []
+        const children=first()
+        return events.map(event=>part({control:op,event,children}))
+      }
+      case 5: case 22: case 10: case 11: case 14:
         return [part({control:op,children:all()})]
       case 7: {
         const event=stores.get(links[0])
         return [...all(),part({control:op,children:visit(event?.inputs[0])})]
       }
-      case 0xe2: case 0xe3: case 0xe4: case 0xe5: case 0xe6: case 0xe7: case 0xe8:
+      case 0xe2: case 0xe3: case 0xe4: case 0xe5: case 0xe6: case 0xe7: case 0xe8: case 0xe9: case 0xec: case 0xed:
         post=pipeline(op)
         return viewport?visit(viewport):[]
       case 0xf0:
@@ -233,7 +240,7 @@ export function compile(doc,root) {
         return items.map(i=>i.portal||i.control&&!i.delay?{...i,delay:op}:i)
       }
       case 9: return inputs.map((input,index)=>part({control:op,index,children:visit(input)}))
-      case 12: return [...all(),part({sample:op})]
+      case 12: return [...all(),part({control:op,sample:op})]
       case 0x61: return [part({control:op,print:true,children:all()})]
       case 13: case 18: return all()
       case 20: return [...all(),part({splash:op})]
@@ -242,8 +249,10 @@ export function compile(doc,root) {
       case 0xc6: return [part({control:op,camera:true})]
       case 0xc5: {
         const children=first()
-        if(u[1]>4096) throw Error('Particle limit')
-        return Array.from({length:u[1]},(_,index)=>part({control:op,index,children}))
+        const count=Math.min(u[1],4096,particleBudget)
+        if(count<u[1]) skipped.add('Scene particle preview limit')
+        particleBudget-=count
+        return Array.from({length:count},(_,index)=>part({control:op,index,children}))
       }
       case 16: settings=op; return all()
       case 21: {
@@ -308,6 +317,7 @@ export function compile(doc,root) {
       case 0x88:
         return u[0]?modify(first(),op,read):transform(first(),srt(f,1))
       case 0x85: case 0x86: case 0x87: case 0x8e: case 0x8f: case 0x90: case 0x91:
+      case 0x8d: case 0xa1: case 0xa2: case 0xa9: case 0xaa:
       case 0x93: case 0x94: case 0x9a: case 0xa3: case 0xa5: case 0xa8: case 0xad:
         return modify(first(),op,read)
       case 0x8c: return first().map(i=>i.seams?triangulate(i,u):i)
@@ -315,9 +325,33 @@ export function compile(doc,root) {
       case 0xaf: return [part({slot:{color:u[3],power:f[4],range:f[5]}},new M().setPosition(vec(f)))]
       case 0xb0: return first().map(i=>i.geo?{...i,shadow:!!u[0]}:i)
       case 0x89: return transfer(first(),op)
+      case 0xb5: return first().map(i=>i.geo?{...i,vertices:i.vertices?.map(x=>x&1),faces:i.faces?.map(x=>x&1)}:i)
+      case 0xb4: case 0x130: {
+        // Mesh_Multiply2 iterates three nested XYZ grids, X first.
+        const choices=inputs.map(input=>visit(input,trackEdges)),out=[]
+        if(!choices.length) return out
+        const axes=[1,2,3,7,8,9,14,15,16]
+        let count=axes.reduce((n,i)=>n*u[i],1)
+        if(count>1024) count=1
+        for(let i=0;i<count;i++) {
+          const xyz=[0,0,0]
+          let step=i
+          for(const [j,k] of axes.entries()) {
+            xyz[j%3]+=(step%u[k])*f[k+3]
+            step=Math.floor(step/u[k])
+          }
+          const pick=Math.min(choices.length-1,Math.floor(hash(i,0,u[0])*(choices.length+u[13])))
+          if(out.length+choices[pick].length>150000) throw Error('Multiply limit at #'+op.id)
+          for(const copy of transform(choices[pick],new M().makeTranslation(...xyz))) out.push(copy)
+        }
+        return out
+      }
       case 0x95: case 0xc2: {
-        const source = first(), out = [], step = srt(f), m = new M()
+        const source = code===0xc2?all():first(), out = [], step = srt(f), m = new M()
         if (source.length*u[9]>150000 || u[9]>4096) throw Error('Multiply limit at #'+op.id)
+        if(code===0xc2&&(op.animations||source.some(i=>i.control))) {
+          return Array.from({length:u[9]},(_,index)=>part({control:op,index,children:source}))
+        }
         const local=new M(),spin=f.length>=16?rotation(...f.slice(13,16)):new M()
         for (let i=0;i<u[9];i++) {
           for (const item of source) {
@@ -381,7 +415,9 @@ export function compile(doc,root) {
         const items = first()
         return [...items,{...volume(bounds(items).expandByScalar(f[0]),u[1]),grid:Array.from(u.slice(2,5))}]
       }
-      case 0xc4: return [part({light:u[8]&0xffffff,lightFlags:u[6],power:f[9],range:f[10]},new M().setPosition(vec(f,3)))]
+      case 0xc4:
+        if(op.animations) return [part({control:op,animatedLight:true})]
+        return [part({light:u[8]&0xffffff,lightFlags:u[6],power:f[9],range:f[10]},new M().setPosition(vec(f,3)))]
       case 0x13: return [part({spawn:u[3],yaw:f[4]},new M().setPosition(vec(f)))]
       case 0x11: return [part({enemy:first(),death:visit(inputs[1]),speed:f[6],notice:f[7],life:u[10],monster:op,
         flags:u[9],kill:u[17],spawnSwitch:u[28]},rotation(...f.slice(0,3)).setPosition(vec(f,3)))]
@@ -393,15 +429,15 @@ export function compile(doc,root) {
   }
   const items = visit(root)
   const events=[],systems=new Map()
-  if(campaign) {
-    for(const op of source.ops) if(op.code===18) {
+  if(campaign||[...used].some(o=>o.code===18)) {
+    for(const op of source.ops) if(op.code===18&&(campaign||used.has(op))) {
       events[op.u[0]]=op.links.map(name=>{
         const event=stores.get(name)
         if(!event) return null
         return {items:visit(event.inputs[0]),duration:event.f[0]}
       })
     }
-    for(const item of visit(stores.get('particles-systems'))) if(item.system) systems.set(item.system.u[0],item.system)
+    if(campaign) for(const item of visit(stores.get('particles-systems'))) if(item.system) systems.set(item.system.u[0],item.system)
   }
   for(const item of items) if(item.system) systems.set(item.system.u[0],item.system)
   const portals=[]
@@ -424,6 +460,7 @@ export function compile(doc,root) {
     }
     if (item.spawn!==undefined) spawns.push({zone:item.spawn,position:point(item),yaw:item.yaw})
   }
+  if(settings&&!spawns.length) spawns.push({zone:0,position:vec(settings.f,29),yaw:0})
   spawns.sort((a,b)=>a.zone-b.zone)
   const previewTime=!campaign&&!settings&&!spawns.length&&usesPreviewTime(items,source.timeline,used)
   const win=campaign?source.ops.find(o=>o.code===9 && o.u[0]===2 && o.inputs[0]?.code===11 && o.inputs[0].u[1]===4):null

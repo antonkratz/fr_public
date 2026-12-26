@@ -455,7 +455,7 @@ export function viewport(canvas,onFrame) {
     sequence=result.campaign&&!doc.custom&&introSequence(doc)
     legacy=!doc.custom&&(level.campaign||level.items.some(i=>i.slot))
     const vp=level.viewport?.code===0xf0&&level.authoredView?level.viewport:null
-    post=gl&&(level.post||vp?compositor(renderer,level):legacy?lampGlow(renderer):null)
+    post=gl&&(level.post||vp?compositor(renderer,level,name=>material(name)):legacy?lampGlow(renderer):null)
     if(!gl) level.skipped.add('Canvas 2D uses simplified lighting and omits postprocessing and particle effects')
     scene=new T.Scene()
     scene.background=new T.Color(0x111720)
@@ -533,6 +533,11 @@ export function viewport(canvas,onFrame) {
 
       }
     }
+    if(!legacy&&!preview) game.nodes.forEach(({item},index)=>{
+      if(item.animatedLight) lights.push({index,pos:new V()})
+      for(const child of item.children||[]) if(child.light!==undefined)
+        lights.push({index,child,pos:new V()})
+    })
     const castShadows=!!(vp&&!(vp.u[1]&48)&&gl&&!legacy)
     if(gl) renderer.shadowMap.enabled=castShadows
     for(let i=0;i<Math.min(legacy?4:software?3:5,lights.length);i++) {
@@ -736,7 +741,16 @@ export function viewport(canvas,onFrame) {
       updateLights(lights,pool,camera)
       lamps?.update(camera)
     } else {
-      lights.sort((a,b)=>a.pos.distanceToSquared(eye)-b.pos.distanceToSquared(eye))
+      for(const lamp of lights) if(lamp.index!==undefined) {
+        const node=game.nodes[lamp.index],source=lamp.child||node
+        lamp.power=node.visible?source.power:0
+        lamp.range=source.range||0
+        lamp.light=source.light||0
+        const matrix=lamp.child?new T.Matrix4().multiplyMatrices(node.m,lamp.child.m):node.m
+        lamp.pos.copy(flip(place(matrix)))
+      }
+      const distance=p=>p.power?p.pos.distanceToSquared(eye):Infinity
+      lights.sort((a,b)=>distance(a)-distance(b))
       pool.forEach((l,i)=>{
         const p=lights[i]
         l.position.copy(p.pos)
@@ -800,8 +814,8 @@ export function viewport(canvas,onFrame) {
   window.addEventListener('pointerup',()=>keys.delete('Mouse0'))
   document.addEventListener('mousemove',e=>{
     if(!playing || (document.pointerLockElement!==canvas && !(e.buttons&1))) return
-    game.yaw+=e.movementX*.0025
-    game.pitch=Math.max(-1.52,Math.min(1.52,game.pitch-e.movementY*.0025))
+    game.yaw+=e.movementX*(game.movement?.[23]??.0025)
+    game.pitch=Math.max(-1.52,Math.min(1.52,game.pitch-e.movementY*(game.movement?.[24]??.0025)))
   })
   return {show,play,stop,reset,startIntro,captureCamera,setFreeCamera,get freeCamera(){return freeCamera},get hasIntro(){return !!sequence},get playing(){return playing},
     pause(value){paused=value;dirty=true},seek(t){clock=t;dirty=true},

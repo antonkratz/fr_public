@@ -1,5 +1,7 @@
 import {operatorPage} from './page.js'
-import {readWerk,changeWerk} from './werk.js'
+import {stackEditor,timelineEditor,splineEditor} from './author.js'
+import {readWerk,changeWerk,reviseWerk,defaultOutput,editString} from './werk.js'
+import {bitmapFile,bitmapReader} from './bitmap.js'
 import {compile} from './geometry.js'
 import {viewport} from './view.js'
 import {projectDoc,openProject,writeProject,expression,template,defaults,isFloat,stackProject,fromStore} from './projects.js'
@@ -42,10 +44,10 @@ $('music').onclick=async()=>{
   } else music.pause()
   $('music').classList.toggle('active',!music.paused)
 }
-const info = op=>classes[op.code]||{group:'OTHER',name:'0x'+op.code.toString(16),types:'',labels:[]}
+const info = op=>(doc?.version<=13&&classes[op.code]?.legacy)||classes[op.code]||{group:'OTHER',name:'0x'+op.code.toString(16),types:'',labels:[]}
 function operatorMenu(select) {
   option(select,'＋ Add operator','')
-  const groups=new Map(['ANY','DEMO','SCENE','MESH','MATERIAL','BITMAP','EFFECT','IPP'].map(name=>[name,[]]))
+  const groups=new Map(['ANY','DEMO','SCENE','MESH','MINMESH','MATERIAL','BITMAP','EFFECT','IPP'].map(name=>[name,[]]))
   for(const code of defaults.keys()) {
     const {group}=classes[code]
     if(!groups.has(group)) groups.set(group,[])
@@ -97,12 +99,12 @@ function frame({game,playing,clock,triangles,cpu,intro,freeCamera}) {
   $('hud').hidden=!playing
   if(playing) $('hud').textContent=game.ended?game.ended+' · R to restart':
     'HP '+game.health+'   /   Kills '+game.score+
-    (result.campaign&&result.settings?'   /   Checkpoint '+game.checkpoint.zone+'   /   Slot '+(game.selected+1)+'   /   Ammo '+(game.selected?game.values[4+(game.selected>>1)]:'∞'):'')+
+    (result.settings?'   /   Checkpoint '+game.checkpoint.zone+'   /   Slot '+(game.selected+1)+'   /   Ammo '+(game.selected?game.values[4+(game.selected>>1)]:'∞'):'')+
     (game.noticeTime?'   /   '+game.notice:'')
   $('timebar').hidden=!result.previewTime||playing||!!intro
   if(!$('timebar').hidden) {
-    $('time').value=clock%60
-    $('seconds').textContent=(clock%60).toFixed(2)+' s'
+    $('time').value=clock%Number($('time').max)
+    $('seconds').textContent=(clock%Number($('time').max)).toFixed(2)+' s'
   }
 }
 function render(op=output) {
@@ -112,6 +114,7 @@ function render(op=output) {
     const next=compile(doc,preview?null:op)
     view.stop()
     view.show(doc,next,preview?op:null)
+    $('time').max=(next.timeline||[]).reduce((t,e)=>Math.max(t,Math.ceil(e.stop*60/(next.bpm||60))),60)
     result=next
     root=op
     grid.show(op)
@@ -157,6 +160,11 @@ function animationPanel(panel,op) {
   const waves=['Linear','Sin','Cos','Pulse','Ramp']
   const parameters=info(op).labels.map(s=>s.replace(/^:?\*\d*\s*/,''))
   const outputs=op.program.filter(a=>a.byte===0x91)
+  if(outputs.some(out=>{
+    const col=op.program.filter(a=>a.x===out.x)
+    return !/^(2,24,)(1[89],24,|2[01],24,)?145$/.test(col.map(a=>a.byte).join())||
+      col.some((a,i)=>a.width!==1||a.y!==i||a.auto||a.x!==out.param)||col[0].param>3
+  })||op.program.some(a=>!outputs.some(o=>o.x===a.x))) return
   function choose(title,labels,value,parent) {
     const select=element('select',undefined,element('label',title,parent))
     select.setAttribute('aria-label',title)
@@ -372,6 +380,18 @@ function select(op,navigate=false) {
   element('p',meta.group+'  /  '+meta.name+(op.animations?'  /  '+op.animations+' animation ops':''),panel)
   const actions=row(panel)
   element('button','Preview',actions,()=>render(op))
+  element('button','Animation stack',actions,()=>stackEditor(doc,op,meta,applyRecords))
+  if(op.code===0x41) element('button','Export PNG',actions,()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=512
+    const data=bitmapReader(doc,512)(op)
+    if(!op.u[0]) for(let i=3;i<data.length;i+=4) data[i]=255
+    canvas.getContext('2d').putImageData(new ImageData(data,512,512),0,0)
+    const a=document.createElement('a')
+    a.href=canvas.toDataURL()
+    a.download=(op.name||'bitmap')+'.png'
+    a.click()
+  })
   const model=doc.custom
   const cameraOp=[0x0f,0xc6,0xf0].includes(op.code)
   if(model) {
@@ -391,6 +411,7 @@ function select(op,navigate=false) {
     field.onchange=()=>edit(p=>{
       const value=field.value.trim()
       p.nodes[op.id].name=value
+      for(const e of p.timeline||[]) if(e.name===op.name) e.name=value
       for(const n of p.nodes) {
         if(n.local===op.name) n.local=value
         if(n.links) n.links=n.links.map(s=>s===op.name?value:s)
@@ -425,7 +446,42 @@ function select(op,navigate=false) {
         node.links[index]=value
       })
     }
-    if(op.code===0x96) link('Material',0,doc.ops.filter(o=>info(o).group==='MATERIAL'))
+    if(op.code===0x3a) {
+      const input=element('input',undefined,row(panel))
+      input.type='file'
+      input.accept='image/png,image/jpeg,image/webp,image/bmp'
+      input.setAttribute('aria-label','Import bitmap')
+      input.onchange=async()=>{
+        const file=input.files[0],before=doc
+        if(!file) return
+        try {
+          const image=await createImageBitmap(file)
+          const canvas=document.createElement('canvas')
+          canvas.width=Math.min(1024,image.width)
+          canvas.height=Math.min(1024,image.height)
+          const ctx=canvas.getContext('2d')
+          ctx.drawImage(image,0,0,canvas.width,canvas.height)
+          image.close()
+          const bytes=bitmapFile(ctx.getImageData(0,0,canvas.width,canvas.height))
+          let data=''
+          for(let i=0;i<bytes.length;i+=16384) data+=String.fromCharCode(...bytes.subarray(i,i+16384))
+          if(doc===before) edit(p=>Object.assign(p.nodes[op.id],{image:btoa(data),text:file.name}))
+        } catch(e) {error(e)}
+      }
+    }
+    if(op.code===7||op.code===18) {
+      const events=doc.ops.filter(o=>o.code===6)
+      if(op.code===7) link('Event',0,events)
+      else for(let i=0;i<8;i++) link('Weapon '+i,i,events)
+    }
+    for(let i=0;i<(op.conv>>20&7);i++) {
+      const picker=element('select',undefined,element('label','Spline '+i,panel))
+      option(picker,'—','')
+      for(const name of doc.splines.keys()) option(picker,name,name)
+      picker.value=op.curves[i]||''
+      picker.onchange=()=>edit(p=>{const node=p.nodes[op.id];node.curves??=[];node.curves[i]=picker.value})
+    }
+    if(op.code===0x96||op.code===0x110||op.code===0xe9) link('Material',0,doc.ops.filter(o=>info(o).group==='MATERIAL'))
     if(op.code===0xd3) {
       const textures=doc.ops.filter(isBitmap)
       material20Slots.forEach((name,i)=>link(name,i,textures))
@@ -442,7 +498,7 @@ function select(op,navigate=false) {
       link('Collect Event',1,events)
     }
     if(op.code===0xc3||op.code===0xcd) animationPanel(panel,op)
-    if(op.code===0x31) {
+    if(op.code===0x31||op.code===0x61||op.code===0x41) {
       const field=element('input',undefined,row(panel))
       field.value=op.text[0]
       field.setAttribute('aria-label','Text')
@@ -459,7 +515,20 @@ function select(op,navigate=false) {
     const links=inputs(op)
     if(links.length) element('h4','Inputs and links',panel)
     for(const input of links) element('button',label(input)+' · #'+input.id,row(panel),()=>select(input,true))
-    if(op.text.length) element('p',op.text.join(' '),panel)
+    function stringField(title,field,i,current) {
+      const input=element('input',undefined,element('label',title,panel))
+      input.value=current
+      input.onchange=()=>{
+        try {
+          const next=editString(doc,op,field,i,input.value)
+          remember({buffer:doc.buffer,id:op.id,store:output.name})
+          install(next,op.id,next.ops[output.id]?.name,true)
+        } catch(e) {input.value=current;error(e)}
+      }
+    }
+    stringField('Operator name','name',0,op.name)
+    for(const [key,label] of [['links','Link'],['text','Text'],['curves','Spline']])
+      op[key].forEach((s,i)=>stringField(label+' '+i,key,i,s))
   }
   if(op.u.length) element('h4','Parameters',panel)
   function change(i,v) {
@@ -498,20 +567,28 @@ function select(op,navigate=false) {
       picker.value=op.u[i]&mask
       picker.onchange=()=>change(i,(op.u[i]&~mask)|+picker.value)
     }
+    if(op.code===18&&i===0) return cycle('What',['Weapon shots','Weapon optic','Weapon miss','Weapon hit'])
+    if(op.code===0x33&&i===0) return cycle('Mode',['Encode','Decode'])
+    if(op.code===0x3c) return cycle('Mode',['Polar to normal','Normal to polar','Rect to normal'],3)
+    if(op.code===0xa1&&i<3) {
+      const title=['Source 1','Source 2','Destination'][i]
+      for(const [k,kind] of ['edges','faces','vertices'].entries()) maskField(title+' '+kind,8*k)
+      return
+    }
     if(op.code===0x8a||op.code===0x8b) {
       if(i===0) maskField('Select (0 = all)',0)
       else if(i===1) cycle('What',['Normal','Tangent','Color 0','Color 1','UV 0','UV 1','UV 2','UV 3'])
       else cycle('Type',['Border','Edge','Face'])
       return
     }
-    if(i<2&&[0x85,0x86,0x94,0xa8].includes(op.code)) {
+    if(i<2&&[0x85,0x86,0x94,0xa8,0xaa].includes(op.code)) {
       if(i===0) {
         maskField('Edge mask',0)
         maskField('Face mask',8)
         maskField('Vertex mask',16)
       } else {
         cycle('Mode',['Add','Subtract','Set','Set not'],3)
-        if(op.code===0x86||op.code===0xa8) {
+        if(op.code===0x86||op.code===0xa8||op.code===0xaa) {
           const box=element('input',undefined,element('label','Face → vertex',parent))
           box.type='checkbox'
           box.checked=!!(op.u[i]&4)
@@ -557,6 +634,30 @@ function select(op,navigate=false) {
     }
   }
 }
+function applyRecords(changes) {
+  if(doc.custom) {
+    const before=doc
+    edit(p=>{
+      if(changes.program) p.nodes[changes.op.id].program=changes.program
+      else if(changes.splines) {
+        const rename=s=>changes.renames.get(s)??s
+        p.splines=changes.splines
+        for(const n of p.nodes) {
+          if(n.curves) n.curves=n.curves.map(rename)
+          for(const a of n.program||[]) if(a.byte===25) a.value=rename(a.value)
+        }
+        for(const e of p.timeline||[]) e.curve=rename(e.curve)
+      } else Object.assign(p,changes)
+    })
+    return before!==doc
+  }
+  const next=reviseWerk(doc,changes)
+  remember({buffer:doc.buffer,id:selected?.id,store:output.name})
+  install(next,selected?.id,output.name,true)
+}
+$('timeline').onclick=()=>timelineEditor(doc,applyRecords)
+$('splines').onclick=()=>splineEditor(doc,+$('page').value,applyRecords)
+
 function remember(entry) {
   history.push(entry)
   if(history.length>80) history.shift()
@@ -578,14 +679,14 @@ function install(next,id,store,keep=false) {
   $('newPage').hidden=!next.custom
   const preview=keep&&root!==output&&next.ops.length>=doc.ops.length?root?.id:null
   doc=next
-  output=doc.names.get(store)||doc.root||doc.names.get('101')||doc.names.values().next().value||doc.ops.at(-1)
+  output=doc.names.get(store)||defaultOutput(doc)
   if(!output) throw Error('Empty .k document')
   $('page').replaceChildren()
   for(const p of doc.pages) option($('page'),'  '.repeat(Math.min(12,p.level))+p.name,p.id)
   $('page').value=page
   for(const opt of [...$('add').options].slice(1)) {
     const code=+opt.value
-    opt.hidden=opt.disabled=!doc.custom&&([1,2,203,205].includes(code)||!classes[code].conv)
+    opt.hidden=opt.disabled=!doc.custom&&([0x3a,203,205].includes(code)||!classes[code].conv)
   }
   $('music').hidden=!music || doc.music!=='kkrieger6.v2m'
   if($('music').hidden) {music?.pause();$('music').classList.remove('active')}
@@ -663,6 +764,7 @@ function change(ps,copy,remove=new Set()) {
       if(copy) p.nodes.push({...structuredClone(n),name:unique(p.nodes,n.name),x,y,width})
       else Object.assign(n,{x,y,width,bypass})
     }
+    if(p.timeline) p.timeline=p.timeline.filter(e=>!remove.has(doc.names.get(e.name)))
     p.nodes=p.nodes.filter((n,i)=>!remove.has(doc.ops[i])&&!remove.has(doc.names.get(n.local)))
     for(const n of p.nodes) if(n.links) n.links=n.links.map(s=>remove.has(doc.names.get(s))?'':s)
     for(const n of p.nodes) if(n.sectors) n.sectors=n.sectors.map(s=>remove.has(doc.names.get(s))?'':s)
@@ -678,8 +780,8 @@ function add(code,placement) {
   const node={...placement,page:+$('page').value,name:unique(doc.ops,classes[code].name),code,inputs:[],values:[...defaults.get(code)]}
   if(doc.custom) edit(p=>p.nodes.push(node),id)
   else {
-    const {u}=projectDoc({version:1,nodes:[{...node,page:0}]},classes).ops[0]
-    binary([],new Set(),[{...placement,page:doc.pages[+$('page').value],code,conv:classes[code].conv,u}],id)
+    const {u,conv}=projectDoc({version:1,format:doc.version<14?13:14,nodes:[{...node,page:0}]},classes).ops[0]
+    binary([],new Set(),[{...placement,page:doc.pages[+$('page').value],code,conv,u}],id)
   }
   if(selected?.id===id) grid.draw(selected.page,selected,true)
 }
