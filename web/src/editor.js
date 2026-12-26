@@ -90,17 +90,14 @@ function frame({game,playing,clock,triangles,cpu,intro,freeCamera}) {
   $('freeCamera').classList.toggle('active',!!freeCamera)
   $('credits').textContent=intro?.text||''
   $('credits').style.opacity=intro?.opacity||0
-  $('overlay').hidden=!!intro
+  $('overlay').hidden=!!intro||playing
+  document.body.classList.toggle('campaign',!!result.campaign)
+  $('hint').hidden=playing&&(!game.ended||!!result.campaign)
   $('stats').textContent=triangles.toLocaleString('en-US')+' triangles'+(cpu?' · CPU':'')
   $('stats').title=cpu?'Canvas 2D fallback. Enable WebGL 2 for full rendering.':'WebGL 2'
   $('hint').textContent=intro?'Press Enter or click to play':
     result.authoredView&&!freeCamera&&!playing?'Demo camera · Z for Free Camera':
-    playing?'WASD move · Mouse or arrows look · Click or F fire · E use · Space jump · Esc stop':'Drag to orbit · Scroll to zoom · Right drag to pan'
-  $('hud').hidden=!playing
-  if(playing) $('hud').textContent=game.ended?game.ended+' · R to restart':
-    'HP '+game.health+'   /   Kills '+game.score+
-    (result.settings?'   /   Checkpoint '+game.checkpoint.zone+'   /   Slot '+(game.selected+1)+'   /   Ammo '+(game.selected?game.values[4+(game.selected>>1)]:'∞'):'')+
-    (game.noticeTime?'   /   '+game.notice:'')
+    playing?game.ended+' · R to restart':'Drag to orbit · Scroll to zoom · Right drag to pan'
   $('timebar').hidden=!result.previewTime||playing||!!intro
   if(!$('timebar').hidden) {
     $('time').value=clock%Number($('time').max)
@@ -481,7 +478,7 @@ function select(op,navigate=false) {
       picker.value=op.curves[i]||''
       picker.onchange=()=>edit(p=>{const node=p.nodes[op.id];node.curves??=[];node.curves[i]=picker.value})
     }
-    if(op.code===0x96||op.code===0x110||op.code===0xe9) link('Material',0,doc.ops.filter(o=>info(o).group==='MATERIAL'))
+    if(op.code===0x96||op.code===0x110||op.code===0xe9||op.code===0x61) link('Material',0,doc.ops.filter(o=>info(o).group==='MATERIAL'))
     if(op.code===0xd3) {
       const textures=doc.ops.filter(isBitmap)
       material20Slots.forEach((name,i)=>link(name,i,textures))
@@ -499,10 +496,23 @@ function select(op,navigate=false) {
     }
     if(op.code===0xc3||op.code===0xcd) animationPanel(panel,op)
     if(op.code===0x31||op.code===0x61||op.code===0x41) {
-      const field=element('input',undefined,row(panel))
+      if(op.code===0x31) {
+        const font=element('input',undefined,element('label','Font',panel))
+        font.value=op.text[1]||''
+        font.onchange=()=>edit(p=>{
+          const node=p.nodes[op.id]
+          node.strings=[op.text[0],font.value]
+          delete node.image
+        })
+      }
+      const field=element(op.code===0x41?'input':'textarea',undefined,row(panel))
       field.value=op.text[0]
       field.setAttribute('aria-label','Text')
-      field.onchange=()=>edit(p=>{p.nodes[op.id].text=field.value})
+      field.onchange=()=>edit(p=>{
+        const node=p.nodes[op.id]
+        node.text=field.value
+        if(op.code===0x31) delete node.image
+      })
     }
     for(const input of inputs(op)) element('button',label(input),row(panel),()=>select(input,true))
   } else {
@@ -516,7 +526,8 @@ function select(op,navigate=false) {
     if(links.length) element('h4','Inputs and links',panel)
     for(const input of links) element('button',label(input)+' · #'+input.id,row(panel),()=>select(input,true))
     function stringField(title,field,i,current) {
-      const input=element('input',undefined,element('label',title,panel))
+      const multiline=field==='text'&&!i&&(op.code===0x61||op.code===0x31)
+      const input=element(multiline?'textarea':'input',undefined,element('label',title,panel))
       input.value=current
       input.onchange=()=>{
         try {
@@ -528,13 +539,17 @@ function select(op,navigate=false) {
     }
     stringField('Operator name','name',0,op.name)
     for(const [key,label] of [['links','Link'],['text','Text'],['curves','Spline']])
-      op[key].forEach((s,i)=>stringField(label+' '+i,key,i,s))
+      op[key].forEach((s,i)=>stringField(op.code===0x31&&key==='text'&&i===1?'Font':label+' '+i,key,i,s))
   }
   if(op.u.length) element('h4','Parameters',panel)
   function change(i,v) {
     if(!Number.isFinite(v)) return
     const scroll=panel.scrollTop,expanded=panel.querySelector('details')?.open
-    if(model) edit(p=>{p.nodes[op.id].values=Array.from(op.u,(x,j)=>i===j?v:isFloat(meta.types[j])?op.f[j]:x)})
+    if(model) edit(p=>{
+      const node=p.nodes[op.id]
+      node.values=Array.from(op.u,(x,j)=>i===j?v:isFloat(meta.types[j])?op.f[j]:x)
+      if(op.code===0x31&&i!==4) delete node.image
+    })
     else {
       remember({id:op.id,i,value:op.u[i]})
       ;(isFloat(meta.types[i])?op.f:op.u)[i]=v
@@ -566,6 +581,24 @@ function select(op,navigate=false) {
       choices.forEach((label,j)=>option(picker,label,j))
       picker.value=op.u[i]&mask
       picker.onchange=()=>change(i,(op.u[i]&~mask)|+picker.value)
+    }
+    if(op.code===0x31&&i===5||op.code===0x61&&i===0) {
+      const bits=(title,shift,mask,choices)=>{
+        const picker=element('select',undefined,element('label',title,parent))
+        choices.forEach((label,j)=>option(picker,label,j))
+        picker.value=op.u[i]>>shift&mask
+        picker.onchange=()=>change(i,(op.u[i]&~(mask<<shift))|(+picker.value<<shift))
+      }
+      bits('Font mode',4,7,['Off',...Array.from({length:7},(_,k)=>'Page '+(k+1))])
+      if(op.code===0x61) {
+        bits('Alignment',8,3,['Left','Center','Right'])
+        bits('Debug',2,1,['Off','On'])
+      } else {
+        bits('Center X',0,1,['Off','On'])
+        if(model) bits('Store font in demo',7,1,['Off','On'])
+      }
+      bits('Center Y',1,1,['Off','On'])
+      return
     }
     if(op.code===18&&i===0) return cycle('What',['Weapon shots','Weapon optic','Weapon miss','Weapon hit'])
     if(op.code===0x33&&i===0) return cycle('Mode',['Encode','Decode'])
@@ -831,7 +864,7 @@ $('save').onclick=()=>{
 }
 window.addEventListener('beforeunload',e=>{if(changed){e.preventDefault();e.returnValue=true}})
 window.addEventListener('keydown',e=>{
-  if(e.target.matches('input,select')) return
+  if(e.target.matches('input,textarea,select')) return
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyZ') {e.preventDefault();$('undo').click()}
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyS') {e.preventDefault();$('save').click()}
   if(e.code==='KeyR' && view.playing) play()

@@ -36,7 +36,7 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 
 | ID | Operator | Create | Playback | Fields | Save | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 0x0d | Demo | Yes | Partial | — | New and imported | Single viewport |
+| 0x0d | Demo | Yes | Partial | — | New and imported | Sequential viewport passes |
 | 0x0f | Master Camera | Yes | Partial | 12/12 | New and imported |  |
 
 ## SCENE
@@ -104,7 +104,7 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | 0x2e | Normals | Yes | Partial | 2/2 | New and imported |  |
 | 0x2f | Light | Yes | Partial | 11/11 | New and imported |  |
 | 0x30 | Bump | Yes | Partial | 14/14 | New and imported |  |
-| 0x31 | Text | Yes | Partial | 9/9 | New and imported |  |
+| 0x31 | Text | Yes | Partial | 9/9 | New and imported | Supersampled system fonts and embedded glyphs |
 | 0x32 | Cell | Yes | Partial | 13/13 | New and imported |  |
 | 0x33 | Wavelet | Yes | Partial | 2/2 | New and imported |  |
 | 0x34 | Gradient | Yes | Partial | 8/8 | New and imported |  |
@@ -131,7 +131,7 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | ID | Operator | Create | Playback | Fields | Save | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 0x60 | Dummy | No | Missing | 3/3 | Retain |  |
-| 0x61 | Print | Yes | Partial | 6/6 | New and imported | Text overlay |
+| 0x61 | Print | Yes | Partial | 6/6 | New and imported | Material and font page, formatted game values |
 | 0x64 | PartSystem | Yes | Partial | 12/12 | New and imported |  |
 | 0x65 | Chaos1 | No | Missing | 13/13 | Retain |  |
 | 0x66 | Tourque | No | Missing | 15/15 | Retain |  |
@@ -289,4 +289,4 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | 0xeb | Rendertarget | No | Missing | — | Retain |  |
 | 0xec | HSCB | Yes | Partial | 5/5 | New and imported |  |
 | 0xed | JPEG | Yes | Partial | 3/3 | New and imported | Four-phase filter from geneffectipp.cpp |
-| 0xf0 | Viewport | Yes | Partial | 24/24 | New and imported | Single viewport |
+| 0xf0 | Viewport | Yes | Partial | 24/24 | New and imported | One source per image effect graph, separate overlay viewports |

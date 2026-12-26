@@ -1,4 +1,5 @@
 import {Vector3} from 'three'
+import {saveFont} from './font.js'
 import {srt} from './animation.js'
 import {readWerk,connect,records} from './werk.js'
 
@@ -31,7 +32,7 @@ export const defaults = new Map([
   [3,[]],[5,[]],[7,[0,.5,1,1,0,1,1,0,...identity,white]],[12,[0,1,.5,0,1,0,0]],[13,[]],[14,[1,2,1,0,0]],
   [16,[100,100,10,10,0,0,0,0,50,50,50,50,50,50,50,50,7,.01,.05,.05,.05,.55,2,.01,.01,
     .005,.005,.005,.35,0,0,0,...Array(24).fill(0),.05]],
-  [18,[0]],[20,[10,4,1]],[22,[]],[0x61,[0,.1,.1,0,0,0]],
+  [18,[0]],[20,[10,4,1]],[22,[]],[0x61,[16,1,1,0,0,0]],
   [0xc0,[...identity,0]],[0xc7,[0,-1.5,0,0,0,1,1,1,2]],[0xc9,[0,0,1,2]],
   [0xce,[0,0,0,0,1,1,1,0,0,0,1,0]],[0xe2,[5,white,1]],
   [0xb5,[]],[0xb4,grids],[0x130,grids],
@@ -58,7 +59,7 @@ export const defaults = new Map([
   [0x2b,[0,1,1,1]],[0x2c,[0,1,1,.5,.5,0]],[0x2d,[.05,0]],[0x2e,[1,0]],
   [0x2f,[1,.5,.5,.5,0,0,white,0xff404040,.75,1,1]],
   [0x30,[1,.5,.5,.5,0,0,white,0xff404040,.75,1,1,white,8,.5]],
-  [0x31,[.5,.4,.2,0,white,1,0,0,1]],
+  [0x31,[0,0,.125,0,white,0,2,0,1]],
   [0x32,[7,7,0xff000000,white,0,32,1,4,1,0,.02]],
   [0x35,[0,0xff000000,white]],[0x36,[.25,1,1,.5,.5,0,white,16,3,white]],
   [0x37,[.5,2,.5,.5,.5,.5,0]],[0x38,[1,.02,.02,1]],
@@ -108,8 +109,9 @@ export function writeProject(doc,classes) {
   for(const page of doc.pages) for(const op of page.ops) {
     const conv=op.conv
     const strings=conv>>16&7
-    words.push(op.code,0,op.x,op.y,op.width,page.id,conv,0,+!!op.bypass,strings,op.program.length,0,op.bytes?.length||0)
-    if(op.bytes) blobs.push(op.bytes)
+    const bytes=op.code===0x31?saveFont(op,doc.names):op.bytes
+    words.push(op.code,0,op.x,op.y,op.width,page.id,conv,0,+!!op.bypass,strings,op.program.length,0,bytes?.length||0)
+    if(bytes) blobs.push(bytes)
     string(op.name)
     for(let j=0;j<(conv>>12&15);j++) string(op.code===1?op.local:op.links[j])
     for(let j=0;j<(conv&255);j++) words.push(op.u[j]||0)
@@ -139,7 +141,7 @@ export function writeProject(doc,classes) {
 export function openProject(buffer,classes) {
   const doc=readWerk(buffer)
   if(doc.version<13||!doc.pages.length||doc.pages.some(p=>p.owner!=='werkkzeug3-web')||
-    doc.ops.some(o=>o.blob&&o.code!==0x3a||o.hidden||!defaults.has(o.code))) return doc
+    doc.ops.some(o=>o.blob&&o.code!==0x3a&&o.code!==0x31||o.hidden||!defaults.has(o.code))) return doc
   const nodes=doc.ops.map(op=>{
     const {code,x,y,width,name,bypass,links,program}=op
     const types=(doc.version===13&&classes[code].legacy||classes[code]).types

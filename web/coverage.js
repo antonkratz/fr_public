@@ -16,13 +16,13 @@ const executed=new Set([
 ])
 const notes={
   5:'First active event',6:'Overlapping timeline instances',7:'One active trigger instance',
-  12:'Bundled sound bank only',13:'Single viewport',14:'Switch navigation',
+  12:'Bundled sound bank only',13:'Sequential viewport passes',14:'Switch navigation',
   16:'Inventory, weapons, spawn and selected movement settings',18:'Eight links per event type',
   22:'Holds time outside the interval',0x25:'Passes bitmap through',0x3a:'Embedded uncompressed BMP',
-  0x41:'512 × 512 PNG download',0x61:'Text overlay',0x8d:'Clips triangles and caps separate loops',
+  0x41:'512 × 512 PNG download',0x31:'Supersampled system fonts and embedded glyphs',0x61:'Material and font page, formatted game values',0x8d:'Clips triangles and caps separate loops',
   0xb5:'Shared triangle representation',0xc2:'Fixed maximum copy count',0xc5:'Limited particle preview',
   0xc8:'Monster gait only',0xce:'Collision box only',0xe9:'First material map',0xed:'Four-phase filter from geneffectipp.cpp',
-  0xf0:'Single viewport'
+  0xf0:'One source per image effect graph, separate overlay viewports'
 }
 export function coverage(classes) {
   const entries=Object.entries(classes)

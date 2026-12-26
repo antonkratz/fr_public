@@ -163,7 +163,7 @@ export function softwareRenderer(canvas) {
     if(count===4*stride) triangle(clip,0,2*stride,3*stride,mat)
   }
 
-  function render(scene,camera,view) {
+  function render(scene,camera,view,layer=false) {
     scene.updateMatrixWorld()
     camera.updateMatrixWorld()
     near=camera.near
@@ -182,11 +182,13 @@ export function softwareRenderer(canvas) {
     fogRGB=[color>>16,color>>8&255,color&255]
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
     const flags=view?.flags??3
-    if(flags&2) depth.fill(0)
+    if(flags&2&&!layer) depth.fill(0)
     info.render.triangles=0
-    const bg=scene.background.getHex(),out=buffer.data
+    const bg=scene.background?.getHex()??0,out=buffer.data
     for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
       const i=4*(y*width+x),inside=x>=left&&x<right&&y>=top&&y<bottom
+      if(layer&&!inside) continue
+      if(layer&&flags&2) depth[y*width+x]=0
       if(inside&&!(flags&1)) continue
       const rgb=inside?bg:0
       out[i]=rgb>>16;out[i+1]=rgb>>8&255;out[i+2]=rgb&255;out[i+3]=255

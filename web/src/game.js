@@ -97,7 +97,7 @@ export function createGame(scene,spawn,{projectSpeeds=false}={}) {
   const movement=scene.campaign?null:scene.settings?.f
   const game={player,enemies,movement,velocity:new V(),yaw:spawn.yaw*Math.PI*2,pitch:0,vy:0,eye:scene.settings?.f[22]||1.7,
     health:100,score:0,reload:0,hurt:0,flash:0,ended:'',checkpoint:spawn,shots:[],effects:[],sounds:[],
-    notice:'',noticeTime:0,selected:0,displaySlot:0,modelTime:0,press:'',held:new Set(),time:0,remainder:0,foot:0,stepTime:0}
+    selected:0,displaySlot:0,modelTime:0,press:'',held:new Set(),time:0,remainder:0,foot:0,stepTime:0}
   initScripts(scene,game)
   game.health=game.values[0]
   if(movement) game.selected=game.displaySlot=Math.max(0,game.values.subarray(8).findIndex(Boolean))
@@ -156,8 +156,6 @@ export function fire(game,scene) {
   if(settings && id!==0) {
     if(!game.values[ammo]) {
       game.reload=.25
-      game.notice='Empty · Press 1 for the starting slot'
-      game.noticeTime=1.5
       if(game.sounds.length<32) game.sounds.push({id:15,volume:.8})
       return
     }
@@ -323,14 +321,12 @@ function resume(game,scene) {
   game.shots.length=0
   game.effects.length=0
   for(const e of game.enemies) if(e.life>0) Object.assign(e,makeEnemy(e.item))
-  game.notice='Resumed at checkpoint '+game.checkpoint.zone
-  game.noticeTime=2
 }
 
 function step(game,scene,keys) {
   const dt=.01
   game.time+=dt
-  for(const k of ['reload','hurt','flash','noticeTime']) game[k]=Math.max(0,game[k]-dt)
+  for(const k of ['reload','hurt','flash']) game[k]=Math.max(0,game[k]-dt)
   updateScripts(scene,game,dt)
   const p=game.player
   const axis=(a,b)=>Number(keys.has(a))-Number(keys.has(b))

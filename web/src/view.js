@@ -2,6 +2,8 @@ import * as T from 'three'
 import {OrbitControls} from './OrbitControls.js'
 import {mergeGeometries} from './BufferGeometryUtils.js'
 import {bitmapReader,materialMap} from './bitmap.js'
+import {bitmapSize} from './font.js'
+import {formatPrint,printGeometry} from './print.js'
 import {createGame,direction,tick,fire} from './game.js'
 import {pose,updateScripts,zoneOrigin} from './runtime.js'
 import {effects} from './effects.js'
@@ -77,9 +79,8 @@ function material20(op,stores) {
   return {code:0xd0,u,f,bitmaps,links:op.links,alphaSource:7,specular:op.u[2],intensity:flags&64?2:1}
 }
 
-export function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
+export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=128) {
   const stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
-  const size=128
   const read = bitmapReader(doc,size,report)
   const cache = new Map()
   function texture(data,width,repeat,space,flags=2) {
@@ -120,7 +121,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null) {
     passCache.set(key,result)
     return result
   }
-  return Object.assign(key=>passes(key)[0],{passes})
+  return Object.assign(key=>passes(key)[0],{passes,pages:read.pages})
   function surface(op,key=op) {
     if(cache.has(key)) return cache.get(key)
     if(op?.code===0xd3) op=material20(op,stores)
@@ -393,13 +394,23 @@ export function viewport(canvas,onFrame) {
     layer('#ca82ff',level.portals)
     ctx.restore()
   }
-  let stageNodes,collectibles,drawEffects,templates,material,post,caption,legacy,shadows,lamps,introMaterial
+  let stageNodes,collectibles,drawEffects,templates,material,post,layers=[],fonts,legacy,shadows,lamps,introMaterial
   function instance(items) {
     if(!templates.has(items)) templates.set(items,batches(items,material))
     return templates.get(items).clone()
   }
   function makeGroups(nodes,parent) {
     return nodes.map(({item})=>{
+      if(item.print) {
+        const font=fonts(item.control.links[0])
+        if(!font) return null
+        const obj=new T.Mesh(new T.BufferGeometry(),font.material)
+        obj.matrixAutoUpdate=false
+        obj.userData.pages=font.pages
+        obj.renderOrder=font.material.userData.renderPass||0
+        parent.add(obj)
+        return obj
+      }
       if(!item.children?.some(i=>i.geo)) return null
       const obj=instance(item.children)
       parent.add(obj)
@@ -407,11 +418,32 @@ export function viewport(canvas,onFrame) {
       return obj
     })
   }
-  function sync(nodes,groups) {
+  function sync(nodes,groups,eye=camera) {
     groups.forEach((obj,i)=>{
       if(!obj) return
       obj.visible=nodes[i].visible
       obj.matrix.copy(nodes[i].m)
+      if(obj.visible&&nodes[i].item.print) {
+        const node=nodes[i],f=node.print,flags=new Uint32Array(f.buffer,f.byteOffset,1)[0]
+        const letters=obj.userData.pages[flags>>4&7]
+        if(!letters) {obj.visible=false;return}
+        const lines=formatPrint(node.item.control.text[0],game)
+        const key=JSON.stringify([flags,...f.subarray(1),lines])
+        if(key!==obj.userData.key) {
+          obj.geometry.dispose()
+          obj.geometry=printGeometry(lines,letters,flags,f)
+          obj.userData.key=key
+        }
+        // Normalised mode uses the top left of the viewport as (-1,+1).
+        if(flags&4) {
+          eye.updateMatrixWorld()
+          obj.parent.updateWorldMatrix(true,false)
+          const p=eye.projectionMatrix.elements,d=eye.near*2
+          obj.matrix.copy(obj.parent.matrixWorld).invert().multiply(eye.matrixWorld)
+            .multiply(new T.Matrix4().makeScale(d/p[0],d/p[5],-1)
+              .setPosition((p[8]-1)*d/p[0],(p[9]+1)*d/p[5],-d))
+        }
+      }
       obj.matrixWorldNeedsUpdate=true
     })
   }
@@ -444,7 +476,7 @@ export function viewport(canvas,onFrame) {
     if (!scene) return
     post?.dispose()
     shadows?.dispose()
-    caption?.remove()
+    for(const layer of layers) disposeScene(layer.scene)
     disposeScene(scene)
     keys.clear()
   }
@@ -471,13 +503,27 @@ export function viewport(canvas,onFrame) {
     introMaterial=sequence&&surfaces(doc,result.skipped)
     templates=new Map()
     game=createGame(level,result.spawns[0]||{position:new V(),yaw:0})
-    caption=null
-    if(game.nodes.some(n=>n.item.print)) {
-      caption=document.createElement('pre')
-      caption.style.cssText='position:absolute;inset:15% 5%;pointer-events:none;text-align:center;color:white;text-shadow:0 1px 3px black'
-      canvas.parentElement.append(caption)
+    // A Print consumes the first material pass at the font bitmap's own
+    // resolution. A reduced preview tile would destroy the small glyphs.
+    const stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
+    const fontSurfaces=new Map()
+    fonts=name=>{
+      let op=stores.get(name)
+      for(let i=0;op&&i<128&&op.code!==0xd0&&op.code!==0xd3;i++)
+        op=op.store||op.inputs[0]||stores.get(op.links[0])
+      if(!op||![0xd0,0xd3].includes(op.code)) {result.skipped.add('Print material '+name);return}
+      const size=Math.max(...bitmapSize(stores.get(op.links[0]),stores,128))
+      if(!fontSurfaces.has(size)) fontSurfaces.set(size,surfaces(doc,result.skipped,false,null,null,size))
+      const surface=fontSurfaces.get(size)
+      return {material:surface(name),pages:surface.pages}
     }
     stageNodes=makeGroups(game.nodes,world)
+    layers=(level.layers||[]).map(({items,viewport},i)=>{
+      const scene=new T.Scene(),world=batches(items,material)
+      world.scale.z=-1
+      scene.add(world)
+      return {scene,viewport,groups:makeGroups(game.layers[i],world),eye:new T.PerspectiveCamera()}
+    })
     collectibles=[]
     for(const [index,z] of game.zones.entries()) if(z.item.visual) {
       const obj=instance(z.item.visual)
@@ -695,10 +741,7 @@ export function viewport(canvas,onFrame) {
       game.time=clock
       updateScripts(level,game,paused?0:dt)
     }
-    sync(game.nodes,stageNodes)
-    if(caption) caption.textContent=game.nodes.filter(n=>n.visible&&n.item.print).map(n=>
-      n.item.control.text[0].replace(/%i(\d+)=(\d+)([^;]*);/g,(_,i,v,text)=>game.switches[i]===+v?text:'')
-        .replace(/%\d*l;/g,game.health).replace(/%\d*W;/g,game.values[4])).join('\n')
+    game.fps=dt?1/dt:0
     const view=level.authoredView&&!playing?demoCamera(level,game):null
     if(view) {
       applyCamera(camera,view,freeCamera)
@@ -712,6 +755,7 @@ export function viewport(canvas,onFrame) {
       camera.far=playing?85:2000
       camera.updateProjectionMatrix()
     }
+    sync(game.nodes,stageNodes)
     for(const {obj,groups,index} of collectibles) {
       const z=game.zones[index]
       obj.visible=!z.cooldown&&!z.disabled
@@ -775,7 +819,37 @@ export function viewport(canvas,onFrame) {
       if(gl) renderer.render(scene,camera)
       else renderer.render(scene,camera,view)
     }
-    const triangles=post?post.draw(scene,camera,game.time,view):renderer.info.render.triangles
+    let triangles=post?post.draw(scene,camera,game.time,view):renderer.info.render.triangles
+    if(!level.campaign||playing) for(const [i,layer] of layers.entries()) {
+      const {scene,viewport,eye,groups}=layer,nodes=game.layers[i]
+      const frame=demoCamera({viewport,bpm:level.bpm,splines:level.splines},{time:game.time,nodes})
+      eye.aspect=level.campaign?2:camera.aspect
+      applyCamera(eye,frame)
+      sync(nodes,groups,eye)
+      if(gl) {
+        const auto=renderer.autoClear,clear=renderer.getClearColor(new T.Color())
+        const [x,y,right,bottom]=frame.window
+        const {clientWidth:w,clientHeight:h}=canvas
+        renderer.autoClear=false
+        try {
+          renderer.setViewport(x*w,(1-bottom)*h,(right-x)*w,(bottom-y)*h)
+          renderer.setScissor(x*w,(1-bottom)*h,(right-x)*w,(bottom-y)*h)
+          renderer.setScissorTest(true)
+          renderer.setClearColor(frame.color)
+          renderer.clear(!!(frame.flags&1),!!(frame.flags&2),false)
+          renderer.render(scene,eye)
+        } finally {
+          renderer.setScissorTest(false)
+          renderer.setViewport(0,0,w,h)
+          renderer.setClearColor(clear)
+          renderer.autoClear=auto
+        }
+      } else {
+        scene.background=frame.flags&1?new T.Color(frame.color):null
+        renderer.render(scene,eye,frame,true)
+      }
+      triangles+=renderer.info.render.triangles
+    }
     if(showVolumes&&!bitmap) drawVolumes(view)
     onFrame({game,playing,clock,triangles,cpu:!gl,freeCamera})
   }

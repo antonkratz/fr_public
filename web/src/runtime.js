@@ -151,6 +151,7 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
         if(game.press==='ArrowDown' && u[2]&1) game.switches[u[0]]++
         game.switches[u[0]]=(game.switches[u[0]]+u[1])%(u[1]||1)
         break
+      case 0x61: node.print=f;break
       case 0x0f: node.lens=f;break
       case 0xc0: case 0xc3: case 0xc6: m.multiply(srt(f));break
       case 0xc2: {
@@ -198,6 +199,7 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
 
 export function initScripts(scene,game) {
   game.nodes=rig(scene.items)
+  game.layers=(scene.layers||[]).map(layer=>rig(layer.items))
   game.zones=[]
   game.moving=[]
   game.switches=new Int32Array(256)
@@ -229,6 +231,7 @@ export function initScripts(scene,game) {
 
 export function updateScripts(scene,game,dt) {
   pose(game.nodes,scene,game,dt)
+  for(const nodes of game.layers) pose(nodes,scene,game,dt)
   for(const list of [game.moving,game.zones]) for(const rec of list) {
     if(!rec.parent) continue
     const {item,box,parent}=rec
@@ -277,8 +280,6 @@ export function runZones(game,scene,dt) {
       case 8:
         values[slot]=Math.min(game.limits[slot],values[slot]+value)
         if(slot>=8) game.selected=slot-8
-        game.notice=['Health','Armor','Alpha','Beta'][slot]|| (slot>=8?'New equipment':'Ammo')
-        game.noticeTime=1.4
         break
       case 9: values[slot]=Math.max(0,values[slot]-value);break
       case 10: game.vy+=value*.1;break
@@ -288,11 +289,13 @@ export function runZones(game,scene,dt) {
   game.health=values[0]
   for(const s of scene.spawns) if(s.zone>game.checkpoint.zone && sw[32+s.zone]) {
     game.checkpoint=s
-    game.notice='Checkpoint '+s.zone
-    game.noticeTime=2
   }
   if(scene.win && sw[scene.win.u[0]]===scene.win.u[1]) {
     for(let op=scene.win.inputs[0];op?.code===11;op=op.inputs[0]) applyState(game,op)
   }
-  if(sw[1]===4) game.ended='Level complete'
+  if(sw[1]===4) {
+    game.ended='Level complete'
+    // The simulation stops here. Draw the newly selected page on this frame.
+    for(const nodes of game.layers) pose(nodes,scene,game,0)
+  }
 }

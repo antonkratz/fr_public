@@ -198,6 +198,27 @@ For an impact effect, stack a small brightly colored mesh, **SplashDamage** and 
 
 The browser approximates player movement and projectiles. Some original parameters, including camera damping and weapon reflection, have no effect. See the [operator table](operators.md#scene) for current coverage.
 
+### Display life and ammunition
+
+In the original game, open the **dco.menu** page and find **Print** with the text `life: %3l;`. Follow its material link to **font1.mat**, then **font1.tex**. The **Text** operators draw the alphabet onto a bitmap. The graph multiplies the letters by a metal texture and uses a blurred copy for the outline. **Print** chooses letters from the finished bitmap as the numbers change.
+
+To build a simpler version in a new game, use these steps.
+
+1. Add **BITMAP / Flat**. Set Width and Height to `9` for 512 × 512 pixels. Set the color to black and its alpha to zero.
+2. Stack **BITMAP / Text** below Flat and name it *Letters*. Set **Font** to `Times New Roman`, **Size** to `0.099`, **Font mode** to **Page 1** and **internal space** to `0.004`. Enter `a-zA-Z0-9: ` including the final space. The ranges generate individual characters. Enable **Store font in demo** to save their shapes and spacing in the .k file.
+3. Create a **Material** named *Ink*. Choose **Unlit** shading, **Alpha** blending, **Double sided** on and **Texture 1** for **Alpha A**. Link **Texture 1** to *Letters*.
+4. Add **EFFECT / Print**. Choose *Ink* for **Material** and **Page 1** for **Font mode**. Set both sizes to `0.5`. Enter these two lines.
+
+   ```text
+   life: %3l;
+   ammo: %3W;
+   ```
+
+5. Put **SCENE / Transform** below Print. Set Translate X to `-4.7` and Y to `1.5`. Below Transform put **IPP / Viewport**. Set Translate Z to `-5`, **Clear color** off and **Clear Z-buffer** on. This camera stays still as the player moves.
+6. Put the level's own Viewport to the left of the text Viewport on the same row. Widen a **DEMO / Demo** below them to cover both. The first Viewport draws the level. The second keeps that image and draws the letters over it.
+
+The digit after `%` sets the number of places. For example, `%3l;` shows 80 life as `080`. Use `%3a;` for armor, `%3w0;` for ammo pool 0, `%3W;` for the current weapon and `%2s12;` for switch 12. The unlimited weapon displays `inf`. Extra blank lines in Print move the ammo counter down.
+
 ### Keep track of the logic
 
 Write a short list of switch numbers for each level. Passage uses 10 for the shutter and portal, 11 for the exit. Reserve 0 for unconditional events, 1 for the original game state and 32–47 for checkpoints. Switches are shared by all copies of a stored section. Place triggers outside the shared section when each copy needs its own switch.

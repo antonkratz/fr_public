@@ -13,6 +13,7 @@ import {demoCamera,applyCamera,cameraPose} from './src/camera.js'
 import {zoneOrigin,updateScripts} from './src/runtime.js'
 import {visibleSectors,surfaces,viewport} from './dist/view.js'
 import {bitmapReader,materialMap,bitmapFile} from './src/bitmap.js'
+import {formatPrint,printGeometry} from './src/print.js'
 import {softwareRenderer} from './src/software.js'
 import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
 import {introSequence,loadShot} from './src/intro.js'
@@ -303,6 +304,84 @@ test('original monster activation, ranged attacks, kill switch, next wave and co
   assert.deepEqual(game.player,game.checkpoint.position)
   assert.equal(game.health,100)
   assert.equal(boss.life,0)
+})
+
+test('the game draws its HUD through the second Demo viewport and the original If and Transform',()=>{
+  const game=createGame(level,level.spawns[0])
+  assert.equal(level.layers[0].viewport,doc.names.get('menu_main').inputs[0])
+  const nodes=game.layers[0]
+  const active=()=>nodes.filter(n=>n.item.print&&n.visible)
+  assert.equal(active().length,1)
+  const hud=active()[0],op=hud.item.control
+  assert.equal(op.links[0],'font1.mat')
+  assert.equal(op.u[0]>>4&7,1)
+  const eye=new PerspectiveCamera(70,2)
+  applyCamera(eye,demoCamera(level.layers[0],{nodes,time:0}))
+  const top=new Vector3().setFromMatrixPosition(hud.m).project(eye)
+  assert.ok(Math.abs(top.x+.949)<.001&&Math.abs(top.y-.986)<.001)
+  assert.equal(formatPrint(op.text[0],game)[10].line,'ammo: inf')
+  game.health=80
+  game.displaySlot=game.selected=3
+  game.values[5]=21
+  const lines=formatPrint(op.text[0],game)
+  assert.equal(lines[0].line.trim(),'life: 080')
+  assert.equal(lines[10].line,'ammo: 021')
+  fire(game,level)
+  assert.equal(formatPrint(op.text[0],game)[10].line,'ammo: 020')
+  game.switches[1]=1
+  updateScripts(level,game,0)
+  assert.equal(hud.visible,false)
+  assert.ok(active().some(n=>n.item.control.text[0].includes('continue')))
+})
+
+test('Print chooses switch branches, escapes separators and aligns variable-width glyphs',()=>{
+  const state={switches:[1,2],health:1080,values:[0,17,0,0,25]}
+  const lines=formatPrint('%3l; %2a; %3w0; %2s1;\n%i1=2A|B;%|%i1!=2A|B; %s1x|y|z\\|;',state)
+  assert.deepEqual(lines,[{line:'080 17 025 02',center:-1},{line:'AB z|',center:1}])
+  const letters=[]
+  letters[65]={x:0,y:0,x1:.25,y1:.5,pre:-.125,advance:.25}
+  letters[66]={x:.5,y:.5,x1:1,y1:1,pre:0,advance:.5}
+  const geo=printGeometry(formatPrint('A%|B\nA',state),letters,0x102,[0,2,1,.25,.5,0])
+  assert.equal(geo.index.count,18)
+  assert.deepEqual([...geo.attributes.position.array.slice(0,6)],[-1.5,.5,0,-.5,.5,0])
+  assert.equal(geo.attributes.position.getX(4),.25)
+  assert.equal(geo.attributes.position.getY(8),-1)
+  assert.deepEqual([...geo.attributes.uv.array.slice(8,12)],[.5,.5,1,.5])
+})
+
+test('Text reads embedded Werk glyph metrics and coverage through a linked material after a .k round trip',()=>{
+  const bytes=new Uint8Array(2568+64),v=new DataView(bytes.buffer)
+  bytes.set([3,1,8,0,8,0,16,0])
+  ;[4,8,-1,8,2].forEach((value,i)=>v.setInt16(8+65*10+2*i,value,true))
+  bytes[2568+17]=7
+  bytes[2568+18]=4
+  const material=[...defaults.get(0xd0)]
+  material[0]=0x1202
+  material[23]=4
+  material[48]=0
+  const project=stackProject({version:1,nodes:[
+    {name:'Background',code:0x21,values:[3,3,0],inputs:[]},
+    {name:'Letters',code:0x31,values:[0,0,.5,0,0xffffffff,0xa0,0,0,1],inputs:['Background'],
+      text:'A',strings:['A','Times New Roman'],image:Buffer.from(bytes).toString('base64')},
+    {name:'Ink',code:0xd0,values:material,links:['Letters'],inputs:[]},
+    {name:'Caption',code:0x61,values:[32],links:['Ink'],inputs:[],text:'A\nA'},
+    {name:'Scene',code:0xf0,values:[],inputs:[]},
+    {name:'Overlay',code:0xf0,values:[4,2],inputs:['Caption']},
+    {name:'Output',code:13,values:[],inputs:['Scene','Overlay']}
+  ]},classes)
+  const file=writeProject(projectDoc(project,classes),classes),d=openProject(file,classes)
+  assert.deepEqual(writeProject(d,classes),file)
+  const scene=compile(d,d.root)
+  assert.equal(scene.layers.length,1)
+  const print=scene.layers[0].items[0].control
+  assert.equal(print.text[0],'A\nA')
+  const paint=surfaces(d,new Set(),false,null,null,8)
+  const mat=paint(print.links[0])
+  assert.equal(mat.userData.blend,1)
+  assert.equal(mat.map.image.data[4*17+3],255)
+  assert.equal(mat.map.image.data[4*18+3],146)
+  assert.equal(mat.map.image.data[3],0)
+  assert.deepEqual(paint.pages[2][65],{x:.125,y:.25,x1:.375,y1:.75,pre:-1/32,advance:9/32})
 })
 
 test('starting slot, continuous fire, ammo pools and empty slots',()=>{

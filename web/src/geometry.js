@@ -157,6 +157,7 @@ export function compile(doc,root) {
   if(campaign&&!settings) settings=source.ops.findLast(o=>o.code===16&&o.u[32])
   const cache = new Map(), active = new Set(), skipped = new Set(), used = new Set()
   const read=bitmapReader(doc,64,skipped)
+  const layers=[]
   let viewport,post
   // Image processing graphs can reuse one viewport on several branches.
   const passes=new Map()
@@ -230,7 +231,10 @@ export function compile(doc,root) {
         post=pipeline(op)
         return viewport?visit(viewport):[]
       case 0xf0:
-        if(viewport&&viewport!==op) skipped.add('Multiple viewport sources')
+        if(viewport&&viewport!==op) {
+          layers.push({viewport:op,items:all()})
+          return []
+        }
         viewport=op
         return all()
       case 0x0f: return [part({control:op,masterCamera:true})]
@@ -428,6 +432,18 @@ export function compile(doc,root) {
     }
   }
   const items = visit(root)
+  // Store 101 is the level only. The player executes the remaining inputs
+  // of root_2's sequence after drawing the level, each with its own camera.
+  if(campaign&&!viewport) {
+    const sequence=stores.get('root_2')?.inputs[0]
+    if(sequence?.code===13) {
+      for(const input of sequence.inputs.slice(1)) {
+        const items=visit(input)
+        if(viewport) layers.push({viewport,items})
+        viewport=null
+      }
+    }
+  }
   const events=[],systems=new Map()
   if(campaign||[...used].some(o=>o.code===18)) {
     for(const op of source.ops) if(op.code===18&&(campaign||used.has(op))) {
@@ -462,9 +478,10 @@ export function compile(doc,root) {
   }
   if(settings&&!spawns.length) spawns.push({zone:0,position:vec(settings.f,29),yaw:0})
   spawns.sort((a,b)=>a.zone-b.zone)
-  const previewTime=!campaign&&!settings&&!spawns.length&&usesPreviewTime(items,source.timeline,used)
+  const previewTime=!campaign&&!settings&&!spawns.length&&
+    (usesPreviewTime(items,source.timeline,used)||layers.some(l=>usesPreviewTime(l.items,source.timeline,used)))
   const win=campaign?source.ops.find(o=>o.code===9 && o.u[0]===2 && o.inputs[0]?.code===11 && o.inputs[0].u[1]===4):null
   const authoredView=!campaign&&(viewport?.code===0xf0||[...used].some(o=>o.code===0xc6||o.code===0x0f))
   return {authoredView,items,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,previewTime,
-    viewport,post,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
+    viewport,post,layers,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
 }

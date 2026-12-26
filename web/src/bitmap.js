@@ -1,3 +1,4 @@
+import {bitmapText,fontPages} from './font.js'
 import {srt} from './animation.js'
 
 // CPU previews of Werk bitmap graphs. Calculations use 8-bit RGBA and wrap at
@@ -247,7 +248,36 @@ function remap(n,code,u,f,a,b,out,index) {
   return out
 }
 
+// Bitmap_Blur uses repeated box filters with fractional edge weights. Apply
+// the gain on each pass, including the vertical passes (e.g. font outlines).
+function blur(a,n,u,f,sharpen) {
+  let src=a
+  const order=u[0]&15,odd=sharpen||!!(u[0]&16)
+  for(const axis of [0,1]) {
+    const size=Math.min(n*64,Math.trunc(Math.abs(f[axis+1])*128*n))
+    const count=(size>>7)*2+Number(odd),edge=(size>>1&63)/64
+    const amp=(sharpen?1:f[3])/(count+2*edge||1)
+    for(let pass=0;pass<order;pass++) {
+      const dst=new Uint8ClampedArray(a.length),step=axis?n*4:4
+      for(let row=0;row<n;row++) for(let c=0;c<4;c++) {
+        const base=row*(axis?4:n*4)+c
+        const at=x=>src[base+step*(x&(n-1))]
+        let first=-(count+1>>1)+1,sum=0
+        for(let k=0;k<count;k++) sum+=at(first+k)
+        for(let x=0;x<n;x++,first++) {
+          dst[base+x*step]=(sum+edge*(at(first-1)+at(first+count)))*amp
+          sum+=at(first+count)-at(first)
+        }
+      }
+      src=dst
+    }
+  }
+  if(sharpen&&src!==a) for(let i=0;i<a.length;i++) src[i]=a[i]+(a[i]-src[i])*f[3]
+  return src
+}
+
 export function bitmapReader(doc,n,skipped=new Set()) {
+  const pages=fontPages(),stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
   const cache = new Map(), active = new Set()
   const zero = new Uint8ClampedArray(n*n*4)
   const index = (x,y) => ((Math.floor(y)&(n-1))*n+(Math.floor(x)&(n-1)))*4
@@ -262,7 +292,8 @@ export function bitmapReader(doc,n,skipped=new Set()) {
     if (op.name || doc.custom) cache.set(op,data)
     return data
   }
-  function render({code,u,f,links,inputs,store,text,bytes,blob,blobOffset}) {
+  function render(op) {
+    const {code,u,f,links,inputs,store,bytes,blob,blobOffset}=op
     if(code===0x3a) {
       const out=zero.slice()
       if(!imported(bytes||(blob&&new Uint8Array((doc.library||doc).buffer,blobOffset,blob)),n,out))
@@ -291,16 +322,8 @@ export function bitmapReader(doc,n,skipped=new Set()) {
       return out
     }
     if(code===0x31) {
-      if(typeof OffscreenCanvas==='undefined') {skipped.add(code);return a}
-      const ctx=new OffscreenCanvas(n,n).getContext('2d')
-      ctx.putImageData(new ImageData(a,n,n),0,0)
-      ctx.fillStyle='#'+(u[4]&0xffffff).toString(16).padStart(6,'0')
-      ctx.globalAlpha=(u[4]>>>24)/255
-      ctx.font=(u[5]&2?'bold ':'')+Math.max(1,n*f[2])+'px '+(text[1]||'sans-serif')
-      ctx.textAlign=u[5]&1?'center':'left'
-      ctx.textBaseline='top'
-      text[0].split(/\r?\n/).forEach((line,i)=>ctx.fillText(line,f[0]*n,(f[1]+i*f[2])*n))
-      return ctx.getImageData(0,0,n,n).data
+      const saved=bytes||(blob&&new Uint8Array((doc.library||doc).buffer,blobOffset,blob))
+      return bitmapText(op,saved,stores,pages,n,a,skipped)
     }
     if(code===0x36) {
       const count=Math.min(u[8],16),double=!!(u[7]&16),steps=(double?2**count-1:count)||1
@@ -324,23 +347,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
       }
       return src
     }
-    if (code===0x29||code===0x38) {
-      let src = a
-      for (let axis=0;axis<2;axis++) {
-        const r = Math.min(n/2,Math.ceil(n*Math.abs(f[1+axis])))
-        for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
-          const i = index(x,y)
-          for(let c=0;c<4;c++) {
-            let sum = 0
-            for(let k=-r;k<=r;k++) sum += src[index(axis?x:x+k,axis?y+k:y)+c]
-            const avg=sum/(2*r+1)
-            out[i+c] = !axis?avg:code===0x29?avg*f[3]:a[i+c]+(a[i+c]-avg)*f[3]
-          }
-        }
-        if (!axis) { src = out; out = new Uint8ClampedArray(zero.length) }
-      }
-      return out
-    }
+    if(code===0x29||code===0x38) return blur(a,n,u,f,code===0x38)
     const cells = []
     if (code===0x32) for (let i=0;i<Math.min(u[5],255);i++) {
       const x = hash(i,0,u[6]), y = hash(i,1,u[6])
@@ -484,5 +491,5 @@ export function bitmapReader(doc,n,skipped=new Set()) {
     }
     return out
   }
-  return read
+  return Object.assign(read,{pages})
 }
