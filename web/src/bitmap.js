@@ -106,6 +106,34 @@ export function hash(x,y,seed) {
   n = Math.imul(n^(n>>>13),1274126177)
   return ((n^(n>>>16))>>>0)/4294967296
 }
+// sInitPerlin sorts 256 random keys and draws gradients inside the unit disk.
+const perlin=(()=>{
+  const draw=werkRandom(1),perm=Array.from({length:256},(_,i)=>i)
+  const keys=perm.map(()=>draw()&65535)
+  for(let i=0;i<255;i++) for(let j=i+1;j<256;j++) if(keys[perm[i]]>keys[perm[j]])
+    [perm[i],perm[j]]=[perm[j],perm[i]]
+  const gradient=perm.map(()=>{
+    let x,y
+    do {x=(draw()&65535)/32768-1;y=(draw()&65535)/32768-1} while(x*x+y*y>=1)
+    return [x,y]
+  })
+  return {perm:perm.concat(perm),gradient}
+})()
+const smooth=t=>t*t*t*(10+t*(6*t-15))
+function perlin2(x,y,size,seed) {
+  const {perm,gradient}=perlin,mask=(size-1)&255
+  x*=size
+  y*=size
+  const i=Math.floor(x),j=Math.floor(y),a=x-i,b=y-j
+  const top=perm[(j&mask)^seed],bottom=perm[((j+1)&mask)^seed]
+  const l=i&mask,r=(i+1)&mask
+  const p=gradient[perm[top+l]],q=gradient[perm[top+r]]
+  const s=gradient[perm[bottom+l]],t=gradient[perm[bottom+r]]
+  const u=smooth(a)
+  return mix(mix(p[0]*a+p[1]*b,q[0]*(a-1)+q[1]*b,u),
+    mix(s[0]*a+s[1]*(b-1),t[0]*(a-1)+t[1]*(b-1),u),smooth(b))
+}
+
 export function noise(x,y,size,seed) {
   x *= size; y *= size
   const i = Math.floor(x), j = Math.floor(y), a = x-i, b = y-j
@@ -133,6 +161,8 @@ function combine(x,y,mode) {
     case 5:
     case 6: return y<128?x*y/128:255-(255-x)*(255-y)/128
     case 8: return x+y-x*y/255
+    case 9: return Math.min(x,y)
+    case 10: return Math.max(x,y)
     default: return (x+y)/2
   }
 }
@@ -409,6 +439,18 @@ export function bitmapReader(doc,n,skipped=new Set(),renderViewport) {
       return src
     }
     if(code===0x29||code===0x38) return blur(a,n,u,f,code===0x38)
+    // Bitmap_ColorBalance remaps the black and white points first.
+    // Each channel has its own gamma from the three color controls.
+    if(code===0x3b) {
+      out.set(a)
+      for(let c=0;c<3;c++) {
+        const lo=-Math.min(f[c],0)*100/255,hi=1-Math.max(f[c+6],0)*100/255
+        const power=.5**(.5*f[c]+f[c+3]+.5*f[c+6])
+        const table=Uint8ClampedArray.from({length:256},(_,i)=>255*sat((i/255-lo)/(hi-lo))**power)
+        for(let i=c;i<a.length;i+=4) out[i]=table[a[i]]
+      }
+      return out
+    }
     const cells = []
     if (code===0x32) for (let i=0;i<Math.min(u[5],255);i++) {
       const x = hash(i,0,u[6]), y = hash(i,1,u[6])
@@ -459,9 +501,9 @@ export function bitmapReader(doc,n,skipped=new Set(),renderViewport) {
           let amp = 1
           for (let j=0;j<Math.min(12,u[3]);j++) {
             const size = 2**Math.min(16,u[2]+j)
-            let v = noise(X,Y,size,u[5])
-            if (u[6]&1) v = Math.abs(v)
-            if (u[6]&2) v = .5*Math.sin(tau*v)
+            let v=perlin2(X,Y,size,u[5]&255)
+            if((u[6]&3)===1) v=Math.abs(v)
+            if(u[6]&2) v=.5*Math.sin(tau*(u[6]&1?v-.5*Math.floor(v*2):v))
             t += v*amp
             amp *= f[4]
           }
@@ -526,8 +568,9 @@ export function bitmapReader(doc,n,skipped=new Set(),renderViewport) {
           break
         }
         case 0x34:
-          t = sat(((X-.5)*cs+(Y-.5)*sn)/(f[6]||1)+.5+f[4])
-          if (u[7]) t = Math.sin(t*Math.PI)
+          t=sat((X*cs+Y*sn-.5*(cs+sn)*(f[4]+1))/(f[6]||1)+.5)
+          if(u[7]===1) t=.5+.5*Math.cos(t*tau)
+          if(u[7]===2) t=Math.sin(t*Math.PI)
           break
       }
       const gray = (a[i]+a[i+1]*2+a[i+2])/4
@@ -555,12 +598,6 @@ export function bitmapReader(doc,n,skipped=new Set(),renderViewport) {
             if(u[0]&1) v=gray
             v = mix(channel(u[1],c),channel(u[2],c),(u[0]&2?255-v:v)/255)
             break
-          case 0x3b: {
-            if(c===3) break
-            const x=v/255
-            v+=255*((1-x)**2*f[c]+2*x*(1-x)*f[3+c]+x*x*f[6+c])
-            break
-          }
         }
         out[i+c] = v
       }

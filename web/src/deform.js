@@ -1,6 +1,7 @@
 // GenMinMesh uses a base pose per bone and evaluates the pose at KV_TIME.
 // Keep source positions immutable so that seeking works in both directions.
 import * as T from 'three'
+import {werkRandom} from './bitmap.js'
 const V=T.Vector3,M=T.Matrix4,tau=2*Math.PI
 const point=(a,i)=>new V().fromBufferAttribute(a,i)
 
@@ -45,22 +46,11 @@ export function boneTrain(item,path,{f,u}) {
   }}
 }
 
-// sSetRndSeed(1) and sFGetRnd in _types.cpp
-function randomSequence() {
-  let state=0
-  const random=()=>{
-    const first=Math.imul(state,0x343fd)+0x269ec3
-    state=Math.imul(first,0x343fd)+0x269ec3
-    return ((first<<6&0x3fff0000)|(state>>>10&0xffff))/0x40000000
-  }
-  for(let i=0;i<4;i++) {state^=146;random()}
-  return random
-}
-
 // MinMesh_Explode. Extrude the source triangles and store each fragment
 // relative to its centre. Kinetic splines translate and spin independently.
 export function explode(items,{f,u},map) {
-  const random=randomSequence(),center=new V().fromArray(f)
+  const draw=werkRandom(1),random=()=>(draw()&0x3fffffff)/0x40000000
+  const center=new V().fromArray(f)
   const towards=new V().fromArray(f,16).sub(center),axis=u[15]&4
   const jitter=()=>new V(random()*2-1,random()*2-1,random()*2-1)
   return items.map(item=>{
@@ -68,14 +58,16 @@ export function explode(items,{f,u},map) {
     const source=item.geo.clone().applyMatrix4(item.m),idx=source.index.array
     if(idx.length>65535*3) throw Error('Explode face limit')
     const {position:p,normal,uv}=source.attributes
-    const geo=new T.BufferGeometry(),pos=new Float32Array(idx.length*6),tex=new Float32Array(idx.length*4)
+    // Each triangle has two caps and three independent side quads.
+    // Welding their normals makes even a flat letter face look rounded.
+    const geo=new T.BufferGeometry(),pos=new Float32Array(idx.length*18),tex=new Float32Array(idx.length*12)
     const faces=[],parts=[]
     for(let i=0;i<idx.length;i+=3) {
       const vertices=[0,1,2].map(j=>point(p,idx[i+j]))
       const origin=vertices.reduce((v,x)=>v.add(x),new V()).divideScalar(3)
       const n=T.Triangle.getNormal(...vertices,new V()),delta=origin.clone().sub(center)
       const velocity=delta.clone().multiplyScalar(f[5]).addScaledVector(n,f[4]).addScaledVector(jitter(),f[7])
-      const k=i*2
+      const k=i*6
       let x=0,y=0
       for(let j=0;j<3;j++) {
         const v=vertices[j].sub(origin)
@@ -83,10 +75,18 @@ export function explode(items,{f,u},map) {
         v.multiplyScalar(1-f[19]).addScaledVector(point(normal,idx[i+j]),-f[3]).toArray(pos,(k+j+3)*3)
         x+=tex[(k+j)*2]=tex[(k+j+3)*2]=uv.getX(idx[i+j])
         y+=tex[(k+j)*2+1]=tex[(k+j+3)*2+1]=uv.getY(idx[i+j])
-        const a=k+j,b=k+(j+1)%3
-        faces.push(a+3,b+3,b,a+3,b,a)
       }
       faces.push(k,k+1,k+2,k+5,k+4,k+3)
+      for(let j=0;j<3;j++) {
+        const a=k+j,b=k+(j+1)%3,side=k+6+j*4
+        let dest=side
+        for(const src of [a,b,a+3,b+3]) {
+          pos.copyWithin(3*dest,3*src,3*src+3)
+          tex.copyWithin(2*dest,2*src,2*src+2)
+          dest++
+        }
+        faces.push(side+2,side+3,side+1,side+2,side+1,side)
+      }
       let delay=f[11]*delta.lengthSq()**f[12]
       if(map) {
         const value=map[((Math.floor(y*64/3)&63)*64+(Math.floor(x*64/3)&63))*4+2]/255
@@ -100,7 +100,7 @@ export function explode(items,{f,u},map) {
       const rotation=jitter()
       if(axis) rotation.normalize()
       else rotation.multiply(new V().fromArray(f,8))
-      parts.push({origin,velocity,delay,rotation})
+      parts.push({origin,velocity,delay,rotation,spinRate:axis?(random()*2-1)*f[20]:0})
     }
     geo.setIndex(faces)
     geo.setAttribute('uv',new T.BufferAttribute(tex,2))
@@ -108,19 +108,19 @@ export function explode(items,{f,u},map) {
     const spin=new M(),euler=new T.Euler(),v=new V(),offset=new V()
     function deform(time,out) {
       let index=0
-      for(const {origin,velocity,rotation:r,delay} of parts) {
+      for(const {origin,velocity,rotation:r,delay,spinRate} of parts) {
         const t=Math.max(0,time-delay),angle=t*tau
-        if(axis) spin.makeRotationAxis(r,f[20]*angle)
+        if(axis) spin.makeRotationAxis(r,spinRate*angle)
         else spin.makeRotationFromEuler(euler.set(r.x*angle,r.y*angle,r.z*angle,'ZYX'))
         offset.copy(origin).addScaledVector(velocity,t)
         offset.y+=f[6]*t*t
         spin.setPosition(offset)
-        for(let j=0;j<6;j++,index+=3) v.fromArray(pos,index).applyMatrix4(spin).toArray(out.array,index)
+        for(let j=0;j<18;j++,index+=3) v.fromArray(pos,index).applyMatrix4(spin).toArray(out.array,index)
       }
     }
     deform(0,geo.attributes.position)
     geo.computeVertexNormals()
-    return {geo,m:new M(),deform,material:item.material}
+    return {geo,m:new M(),deform,material:item.material,pass:item.pass,shadow:item.shadow}
   })
 }
 

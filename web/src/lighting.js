@@ -70,7 +70,18 @@ export function legacyMaterial(mat,ambient,lit,diffuse=[1,1,1],dynamic=true,shad
       shader.uniforms.werkSize=shadows.size
       shader.uniforms.werkIndices=shadows.indices
     }
+    // material11.cpp uses ModelSpace.TransR for light and eye positions.
+    // Its transpose preserves authored scale, unlike a matrix inverse.
+    if(byteColor) shader.vertexShader='varying vec3 werkPosition;\n'+shader.vertexShader.replace('#include <project_vertex>',`
+      #include <project_vertex>
+      #ifdef USE_INSTANCING
+        werkPosition=(instanceMatrix*vec4(transformed,1.)).xyz;
+      #else
+        werkPosition=transformed;
+      #endif
+    `)
     shader.fragmentShader=`
+      ${byteColor?'varying vec3 werkPosition; uniform mat4 modelViewMatrix;':''}
       uniform vec3 werkAmbient, werkDiffuse;
       uniform sampler2D werkMask;
       uniform vec2 werkSize;
@@ -91,22 +102,33 @@ export function legacyMaterial(mat,ambient,lit,diffuse=[1,1,1],dynamic=true,shad
           #if WERK_SHADOWS
             vec4 mask=texture2D(werkMask,gl_FragCoord.xy/werkSize);
           #endif
+          ${byteColor?`
+            mat3 basis=mat3(modelViewMatrix);
+            vec3 surface=normalize(normal*basis);
+            vec3 eye=-modelViewMatrix[3].xyz*basis-werkPosition;
+          `:'vec3 surface=normal,eye=vViewPosition;'}
           for(int i=0;i<NUM_POINT_LIGHTS;i++) {
             PointLight source=pointLights[i];
-            vec3 delta=source.position+vViewPosition;
+            vec3 delta=${byteColor?'source.position*basis+eye':'source.position+eye'};
             float range2=source.distance*source.distance;
             float d2=dot(delta,delta);
             if(d2>=range2) continue;
-            float amount=1.-d2/range2;
+            // MakeAttenuationVolume in _start.cpp spans 32 texels with
+            // one border texel at either end of the light diameter.
+            float amount=max(0.,1.-d2/range2*${byteColor?'(32.*32.)/(30.*30.)':'1.'});
             #if WERK_SHADOWS
               vec4 channel=1.-step(vec4(.5),abs(werkIndices-vec4(float(i))));
               amount*=1.-dot(mask,channel);
             #endif
             vec3 dir=normalize(delta);
-            float lambert=max(dot(normal,dir),0.);
-            vec3 halfDir=normalize(dir+normalize(vViewPosition));
-            float highlight=pow(max(dot(normal,halfDir),0.),shininess);
-            light+=source.color*(RECIPROCAL_PI*amount)*(werkDiffuse*lambert+specular*specularStrength*highlight);
+            float lambert=max(dot(surface,dir),0.);
+            vec3 halfDir=normalize(dir+normalize(eye));
+            float highlight=pow(max(dot(surface,halfDir),0.),shininess);
+            // material11.psh multiplies its ps.1.1 colour constant by
+            // attenuation before applying the diffuse dot product.
+            vec3 diffuseLight=source.color*RECIPROCAL_PI*werkDiffuse;
+            ${byteColor?'diffuseLight=clamp(diffuseLight,0.,1.);':''}
+            light+=amount*(diffuseLight*lambert+source.color*RECIPROCAL_PI*specular*specularStrength*highlight);
           }
         #endif
         result*=${textured?'2.':'1.'}*clamp(light,0.,1.);

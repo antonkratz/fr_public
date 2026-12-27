@@ -74,6 +74,13 @@ export function compositor(renderer,level,material) {
       }
       void main() {
         vec3 x=texture2D(a,v).rgb,y=x;
+        if(kind==115) {
+          y=vec3(0.);
+          for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++) {
+            float weight=(6.-abs(float(i)))*(6.-abs(float(j)))/256.;
+            y+=texture2D(a,v+vec2(float(i),float(j))*pixel*1.2).rgb*weight;
+          }
+        }
         if(kind==116) {
           vec3 d=x-tint;
           y=max(vec3(0.),mix(vec3(dot(d,vec3(1.))/max(.001,3.-dot(tint,vec3(1.)))),d,amount));
@@ -202,7 +209,7 @@ export function compositor(renderer,level,material) {
     }
     const sizes=[[1024,512],[512,256],[256,128],[Math.min(size.x,1024),Math.min(size.y,512)]]
     let triangles=0
-    function renderEye(sign,scene,view,frame,previous) {
+    function renderEye(sign,scene,view,frame,previous,drawPasses) {
       const [left,top,right,bottom]=frame?.window||[0,0,1,1]
       const flags=frame?.flags??3
       const t=target(1,sizes[frame?.size],!previous)
@@ -234,8 +241,11 @@ export function compositor(renderer,level,material) {
         }
         renderer.setClearColor(material.byteColor?bg.clone().convertLinearToSRGB():bg,1)
         if(flags&3||sign) renderer.clear(!!(flags&1)||!!sign,!!(flags&2)||!!sign,false)
-        renderer.render(scene,eye)
-        triangles+=renderer.info.render.triangles
+        if(drawPasses) triangles+=drawPasses(eye,t,flags)
+        else {
+          renderer.render(scene,eye)
+          triangles+=renderer.info.render.triangles
+        }
       } finally {
         if(moved) renderer.setScissorTest(false)
         renderer.autoClear=auto
@@ -254,13 +264,13 @@ export function compositor(renderer,level,material) {
       renderer.render(mesh,camera)
       return output
     }
-    function render(scene,view,frame,previous) {
-      const eye=sign=>renderEye(sign,scene,view,frame,previous)
+    function render(scene,view,frame,previous,drawPasses) {
+      const eye=sign=>renderEye(sign,scene,view,frame,previous,drawPasses)
       return frame?.stereo?copy(eye(-1),eye(1),target()):eye(0)
     }
     function filter(a,{op,f,u}) {
-      const pass=(input,kind,params,scale)=>{
-        const output=target(scale)
+      const pass=(input,kind,params,dimensions)=>{
+        const output=target(1,dimensions)
         for(const [k,v] of Object.entries({kind,a:input.texture,b:input.texture,c:input.texture,...params}))
           mat.uniforms[k].value=v
         renderer.setRenderTarget(output)
@@ -270,12 +280,17 @@ export function compositor(renderer,level,material) {
       if(op.code===0x75) return pass(a,117,{center:new T.Vector2(f[1],f[2]),dark:rgb(u[3]),light:rgb(u[4]),
         gain:rgb(u[5]).multiplyScalar(f[10]),tint:rgb(u[6]),mode:u[7]&1,offset:rgb(u[8]),bias:rgb(u[9])})
       // Exec_Effect_Glare and effect_glare2/3.psh.
-      const scale=(u[1]&1) ? .25 : .5
-      let t=pass(a,116,{tint:rgb(u[2]),amount:f[9]},scale)
+      // GenOverlayManager reserves 512x256 and 256x128. Mode 2
+      // filters through both targets before the threshold pass.
+      const down=u[1]&3,dimensions=sizes[down===1||down===2?2:1]
+      const reduce=(input,dims)=>pass(input,u[1]&4?0:115,
+        {pixel:new T.Vector2(1/input.width,1/input.height)},dims)
+      let t=reduce(down===2?reduce(a,sizes[1]):a,dimensions)
+      t=pass(t,116,{tint:rgb(u[2]),amount:f[9]},dimensions)
       for(let i=0;i<2;i++) if(f[5+i]>0) {
         const step=f[5+i]
-        t=pass(t,118,{center:new T.Vector2(step,0),amount:1},scale)
-        t=pass(t,118,{center:new T.Vector2(0,step*size.x/size.y),amount:f[7+i]},scale)
+        t=pass(t,118,{center:new T.Vector2(step,0),amount:1},dimensions)
+        t=pass(t,118,{center:new T.Vector2(0,step*t.width/t.height),amount:f[7+i]},dimensions)
       }
       return pass(t,119,{b:a.texture,tint:rgb(u[3]),gain:rgb(u[4]),amount:f[10]})
     }
@@ -294,7 +309,7 @@ export function compositor(renderer,level,material) {
       const inputs=node.inputs.map(run)
       if(code===0xf0) {
         const {scene,eye,frame,filters}=node.stage
-        let out=render(scene,eye,frame,src)
+        let out=render(scene,eye,frame,src,node.stage.drawPasses)
         for(const fx of filters) out=filter(out,fx)
         cache.set(node,out)
         return out

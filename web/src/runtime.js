@@ -195,6 +195,7 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null,curve) {
       }
       case 0xc4:
         m.multiply(new M().makeTranslation(f[3],f[4],f[5]))
+        node.lightFlags=u[6]
         node.light=u[8]&0xffffff
         node.power=f[9]
         node.range=f[10]
@@ -210,10 +211,13 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null,curve) {
         const pulse=f[29]?1+Math.sin((anim*f[27]+t*f[28])*Math.PI*2)*f[29]:1
         const path=mode&1&&scene.splines?.get(op.curves?.[0])
         const line=path?spline(path,t):null
+        // A connected GenSpline supplies the particle's whole basis.
+        // The emitter offset and spin are local to that moving frame.
+        if(item.particlePath) m.multiply(item.particlePath(t,beat).matrix)
         for(let k=0;k<3;k++) {
           if(rot) a[3+k]=(t*f[9+k]+rot[k]*f[6+k]+rot[3+k]*t*(f[24+k]||0))/(Math.PI*2)
           const offset=pos[k]*f[3+k]*.5+speed[k]*t*(f[16]||0)+t*t*(f[19+k]||0)
-          a[6+k]=offset*pulse+(line?line[k]:t*f[13+k])
+          a[6+k]=offset*pulse+(item.particlePath?0:line?line[k]:t*f[13+k])
         }
         v[3]=Array(4).fill(item.index)
         v[11]=Array(4).fill(t)

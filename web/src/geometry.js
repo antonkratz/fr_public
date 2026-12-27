@@ -8,7 +8,7 @@ import {demoSequence} from './demo.js'
 import * as T from 'three'
 import {smoothAngle,primitiveEdges,crease,rebuild,share,triangulate} from './crease.js'
 import {srt} from './animation.js'
-import {bitmapReader,hash} from './bitmap.js'
+import {bitmapReader,hash,werkRandom} from './bitmap.js'
 import {modify,meshOp,transfer} from './mesh.js'
 const M = T.Matrix4, V = T.Vector3, tau = Math.PI*2
 const vec = (a,i=0) => new V().fromArray(a,i)
@@ -330,11 +330,11 @@ export function compile(doc,root,shot=false) {
       case 0x64: return [part({system:op})]
       case 0xc6: return [part({control:op,camera:true})]
       case 0xc5: {
-        const children=first()
+        const children=first(),particlePath=cameraPath(source,inputs[1],used)
         const count=Math.min(u[1],4096,particleBudget)
         if(count<u[1]) skipped.add('Scene particle preview limit')
         particleBudget-=count
-        return Array.from({length:count},(_,index)=>part({control:op,index,children}))
+        return Array.from({length:count},(_,index)=>part({control:op,index,children,particlePath}))
       }
       case 16: settings=op; return all()
       case 21: {
@@ -347,7 +347,11 @@ export function compile(doc,root,shot=false) {
       }
       case 0xcb: return first().map(i=>({...i,sector:op.name}))
       case 0xcd: return [...first(),part({portal:op})]
-      case 0x92: case 0xc1: return all()
+      case 0x92: return all()
+      case 0xc1:
+        // Exec_Scene_Add can write variables (including KV_TIME) for
+        // the whole subtree, even when no child has its own program.
+        return op.animations?[part({control:op,children:all()})]:all()
       case 0x81: {
         const geo = new T.BoxGeometry(1,1,1,...Array.from(u.slice(0,3),segments))
         const {uv,position:p,normal:n}=geo.attributes
@@ -356,13 +360,15 @@ export function compile(doc,root,shot=false) {
         for(let i=0;i<p.count;i++) {
           const x=p.getX(i),y=p.getY(i),z=p.getZ(i)
           const a=n.getX(i),b=n.getY(i),c=n.getZ(i)
-          vertices[i]=(x===-.5?1:x===.5?2:0)|(y===-.5?4:y===.5?8:0)|(z===-.5?16:z===.5?32:0)
+          // Mesh_Cube creases each face before Face2Vert and Sel2Mask.
+          // A corner has separate UV vertices for the three faces.
+          vertices[i]=a?(a>0?2:1):b?(b>0?8:4):(c>0?32:16)
           const offset=u[3]&2?(c<0?sz:a>0?sz+sx:c>0?2*sz+sx:0):0
           uv.setXY(i,offset+(a?(a*z+.5)*sz:((b?1:-c)*x+.5)*sx),b?(.5-b*z)*sz:(.5-y)*sy)
         }
         for(let i=0;i<faces.length;i++) {
           const j=geo.index.getX(i*3)
-          faces[i]=n.getX(j)?(n.getX(j)>0?2:1):n.getY(j)?(n.getY(j)>0?8:4):(n.getZ(j)>0?32:16)
+          faces[i]=vertices[j]
         }
         geo.userData.smooth=!(u[3]&1)
         if (u[3]&4) geo.translate(0,.5,0)
@@ -387,7 +393,22 @@ export function compile(doc,root,shot=false) {
         return out
       }
       case 0x83: return primitive(torus(u,f))
-      case 0x84: return primitive(new T.SphereGeometry(.5,segments(u[0]),segments(u[1])))
+      case 0x84: {
+        const w=Math.min(256,Math.max(3,u[0])),h=Math.min(256,Math.max(2,u[1]))
+        const geo=new T.SphereGeometry(.5,w,h+2)
+        // Mesh_Sphere and MinMesh_Sphere start each ring at -Z. V runs
+        // from top to bottom, with caps half a step beyond the last ring.
+        const {position,uv,normal}=geo.attributes
+        for(let y=0;y<=h+2;y++) for(let x=0;x<=w;x++) {
+          const row=Math.max(0,Math.min(h,y-1)),angle=tau*x/w,lat=(row+.5)*Math.PI/(h+1)
+          const i=y*(w+1)+x,cap=y===0||y===h+2,r=cap?0:Math.sin(lat)
+          const a=-r*Math.sin(angle),b=Math.cos(lat),c=-r*Math.cos(angle)
+          position.setXYZ(i,.5*a,.5*b,.5*c)
+          normal.setXYZ(i,a,cap?Math.sign(b):b,c)
+          uv.setXY(i,1-x/w,row/h)
+        }
+        return primitive(geo)
+      }
       case 0x9d: {
         const w=segments(u[1]),h=segments(u[2])
         const geo=new T.PlaneGeometry(1,1,w,h).rotateX(-Math.PI/2)
@@ -448,6 +469,7 @@ export function compile(doc,root,shot=false) {
         const choices=inputs.map(input=>visit(input,trackEdges)),out=[]
         if(!choices.length) return out
         const axes=[1,2,3,7,8,9,14,15,16]
+        const draw=werkRandom(u[0])
         let count=axes.reduce((n,i)=>n*u[i],1)
         if(count>1024) count=1
         for(let i=0;i<count;i++) {
@@ -457,7 +479,7 @@ export function compile(doc,root,shot=false) {
             xyz[j%3]+=(step%u[k])*f[k+3]
             step=Math.floor(step/u[k])
           }
-          const pick=Math.min(choices.length-1,Math.floor(hash(i,0,u[0])*(choices.length+u[13])))
+          const pick=Math.min(choices.length-1,draw()%(choices.length+u[13]))
           if(out.length+choices[pick].length>150000) throw Error('Multiply limit at #'+op.id)
           for(const copy of transform(choices[pick],new M().makeTranslation(...xyz))) out.push(copy)
         }
@@ -495,7 +517,7 @@ export function compile(doc,root,shot=false) {
       }
       case 0x96: return first().flatMap(i=>{
         if(!i.geo) return [i]
-        if(!u[0]||!i.faces) return [{...i,material:links[0]}]
+        if(!u[0]||!i.faces) return [{...i,material:links[0],pass:u[1]||0}]
         const parts=[[],[]],masks=[[],[]],idx=i.geo.index.array
         for(let j=0;j<i.faces.length;j++) {
           const group=i.faces[j]&u[0]?1:0
@@ -506,7 +528,7 @@ export function compile(doc,root,shot=false) {
           if(!indices.length) return []
           const geo=i.geo.clone()
           geo.setIndex(indices)
-          return [{...i,geo,faces:Uint8Array.from(masks[j]),material:j?links[0]:i.material}]
+          return [{...i,geo,faces:Uint8Array.from(masks[j]),material:j?links[0]:i.material,pass:j?u[1]||0:i.pass}]
         })
       })
       case 0xa0: case 0xab: return bend(first(),op)

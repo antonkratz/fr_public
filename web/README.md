@@ -54,6 +54,8 @@ For example, run `npm start -- ../werkkzeug3/data/theta/theta_final.k` from `web
 
 Theta uses the original event graph to animate materials, particles and the walking creature. Seeking into the creature shot also renders the earlier images that supply its eyes. Walk replays the foot positions in 10 ms steps. It does not probe the terrain. For old font pages without a saved mask or font name, the browser uses a serif fallback.
 
+Debris uses Material 2.0 to combine colour, detail, bump and reflection maps. The opening shot shows why the order of the render passes matters. The windows are drawn first. A mask then keeps the brick wall from covering the recessed panes. The flying blocks follow the spline connected to the second input of Particles. Near 6:27, the Add operator changes the time that Explode receives, so the sky breaks apart on its own clock.
+
 Use WebGL 2 for the image effects. On slower machines the first frame of a new shot can take several seconds to build. Playback follows the audio clock while music is on, so heavy shots can drop frames. Differences from the original include lighting and material blending, triangle-based fragments, browser font outlines, particle motion and camera noise. Canvas 2D omits image effects and render targets.
 
 ## Play

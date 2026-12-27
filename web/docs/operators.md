@@ -56,7 +56,7 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | 0xc2 | Multiply | Yes | Partial | 10/10 | New and imported | Fixed maximum copy count |
 | 0xc3 | Transform | Yes | Partial | 9/9 | New and imported |  |
 | 0xc4 | Light | Yes | Partial | 10/11 | New and imported |  |
-| 0xc5 | Particles | Yes | Partial | 30/30 | New and imported | Seeded line and spline particles |
+| 0xc5 | Particles | Yes | Partial | 30/30 | New and imported | Seeded particles with line, curve and connected spline paths |
 | 0xc6 | Camera | Yes | Partial | 9/9 | New and imported |  |
 | 0xc7 | Limb | Yes | Partial | 9/9 | New and imported |  |
 | 0xc8 | Walk | No | Partial | 39/39 | Retain | Foot placement and body motion, without terrain probes |
@@ -147,7 +147,7 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | 0x71 | Geloet2D | No | Missing | 11/11 | Retain |  |
 | 0x72 | GeloetMesh | No | Missing | 8/8 | Retain |  |
 | 0x73 | Water | No | Partial | 6/6 | Retain | Spline-key impulses |
-| 0x74 | Glare | No | Partial | 11/11 | Retain | Separable glare on WebGL |
+| 0x74 | Glare | No | Partial | 11/11 | Retain | Filtered downsampling and separable glare on WebGL |
 | 0x75 | Color Correction | No | Partial | 11/11 | Retain | WebGL colour and brightness ranges |
 | 0x76 | Grid stuff | No | Missing | 4/4 | Retain |  |
 | 0x77 | Cubehorde | No | Missing | 17/17 | Retain |  |
@@ -271,7 +271,7 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | --- | --- | --- | --- | --- | --- | --- |
 | 0xd0 | Material | Yes | Partial | 47/64 | New and imported |  |
 | 0xd1 | Add Material | Yes | Partial | — | New and imported |  |
-| 0xd3 | Material 2.0 | Yes | Partial | 36/42 | New and imported |  |
+| 0xd3 | Material 2.0 | Yes | Partial | 36/42 | New and imported | WebGL demo lighting, detail, bump, cutout and reflection maps |
 
 ## IPP
 

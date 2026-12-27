@@ -1,5 +1,6 @@
 // BlobSpline::Calc and GenSplineShaker::Eval (genblobspline.cpp).
 import {Vector3 as V,Matrix4 as M,Euler} from 'three'
+import {pipeSegments} from './pipe.js'
 import {noise} from './bitmap.js'
 
 const tau=2*Math.PI
@@ -52,6 +53,19 @@ export function cameraPath(doc,op,used,depth=0,scale) {
   if([2,3,5,6,22].includes(op.code)) return child(op.inputs[0],scale)
   if(op.code===0x1c) return child(op.inputs[0],op)
   if(op.code===0x18) return path(doc,op,scale)
+  if(op.code===0x1a) {
+    const segments=pipeSegments(doc,op)
+    if(!segments.length) return
+    const length=segments.reduce((s,x)=>s+x.length,0)
+    return time=>{
+      let d=Math.max(0,Math.min(1,time))*length
+      for(const segment of segments) {
+        if(d<=segment.length||segment===segments.at(-1))
+          return {matrix:segment.at(d/(segment.length||1)),zoom:1}
+        d-=segment.length
+      }
+    }
+  }
   if(op.code!==0x19) return
   const parent=child(op.inputs[0]),amp=child(op.inputs[1])
   const events=doc.timeline.filter(e=>!e.disabled&&(e.name?e.name===op.name:e.index===op.id))

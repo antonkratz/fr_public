@@ -15,6 +15,7 @@ import {applyCamera,cameraPose,demoCamera} from './camera.js'
 import {softwareRenderer} from './software.js'
 import {introSequence,loadShot} from './intro.js'
 import {legacyMaterial,colorBytes,updateLights,lampPositions} from './lighting.js'
+import {material20,materialInputs} from './material20.js'
 import {shadowRenderer} from './shadows.js'
 
 const V = T.Vector3
@@ -60,14 +61,14 @@ function environment(mat,mode) {
 // Material 2.0 has fixed slots instead of user-selected combiner steps.
 // Translate the shared passes for rendering only. Preserve the 38 original
 // words, seven links and optional stacked bitmap inputs in the document.
-function material20(op,stores) {
+function preview20(op,stores) {
   const u=new Uint32Array(64),f=new Float32Array(u.buffer),flags=op.u[0]
-  const bitmaps=[8,9,10,11,16,17,18].map((word,slot)=>{
-    const settings=op.u[word],input=op.inputs[(settings>>24&3)-1]
+  const bitmaps=materialInputs(op,stores)
+  ;[8,9,10,11,16,17,18].forEach((word,slot)=>{
+    const settings=op.u[word]
     const filter=[0,1,5,2,3][settings&7]??2
     u[slot<4?4+slot:52+slot]=(settings&0xfff8)|filter
     f[slot<4?24+slot:56+slot]=op.f[word+4]
-    return input||stores.get(op.links[slot])
   })
   u[9]=0x10
   u[28]=0xffffffff
@@ -110,6 +111,13 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
     map.colorSpace=space
     map.needsUpdate=true
     return map
+  }
+  const textures=new Map()
+  function readTexture(source,settings) {
+    const flags=(settings&256)|([0,1,5,2,3][settings&7]??0)
+    const key=source.id+'@'+flags
+    if(!textures.has(key)) textures.set(key,texture(read(source),size,1,T.NoColorSpace,flags))
+    return textures.get(key)
   }
   // Material accepts a preceding material. Add Material concatenates the
   // passes from every overlapping input in the page's left-to-right order.
@@ -179,7 +187,12 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
   return Object.assign(key=>passes(key)[0],{passes,pages:read.pages,capture,layer,update,byteColor})
   function surface(op,key=op) {
     if(cache.has(key)) return cache.get(key)
-    if(op?.code===0xd3) op=material20(op,stores)
+    if(op?.code===0xd3&&byteColor) {
+      const mat=material20(op,stores,readTexture,shadows?.uniforms)
+      cache.set(key,mat)
+      return mat
+    }
+    if(op?.code===0xd3) op=preview20(op,stores)
     const dynamic=byteColor&&op?.code===0xd0&&op.program?.length&&op.u[9]===16&&op.u[11]===64&&
       [32,48,64].includes(op.u[12])&&stores.has(op.links[0])&&stores.has(op.links[1])
     const source=stores.get(op?.links?.[0]),width=colorResolution(source)
@@ -226,6 +239,10 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         unlit.userData.renderPass=op.u[49]
         unlit.userData.vertexMode=op.u[19]>>4&15
         blend(unlit,base>>12&15)
+        // A blended depth writer can sit between two opaque Werk passes.
+        // Keep custom blending but prevent Three from moving it past all
+        // opaque geometry (e.g. the mask for a recessed window).
+        if(byteColor&&doc.version>=14&&unlit.blending===T.CustomBlending) unlit.transparent=false
         if(tex.envi) environment(unlit,tex.envi)
         if(rt) bindings.get(rt).add(unlit)
         // A render target changes after material creation. Sample it at
@@ -326,15 +343,28 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
   }
 }
 
+// Engine::Paint combines the mesh's MatLink offset with the material
+// pass. Material 2.0 completes lighting before ordinary draws in that pass.
+function order(mat,pass=0) {
+  return (((mat.userData.renderPass||0)+pass)&255)*2+(mat.userData.werk20?0:1)
+}
+
 // Batch by material and spatial cell so that distant rooms can be culled.
 function batches(items,material,shared=false) {
   const group = new T.Group(), sets = new Map()
+  // EngMesh::PrepareJob submits one shadow job for the entire mesh,
+  // on its first shadow material's pass, including faces drawn later.
+  let shadowPass
   if(shared) {
+    for(const item of items) if(item.geo&&!item.deform) {
+      const caster=material.passes(item.material).find(mat=>mat.userData.castShadow)
+      if(caster) {shadowPass=order(caster,item.pass)>>1;break}
+    }
     // Keep the procedural mesh once, with one matrix per placement. This
     // matters for city scenes with hundreds of copies of the same facade.
     const copies=new Map(),single=[]
     for(const item of items) if(item.geo&&!item.deform) {
-      const key=item.geo.id+'@'+(item.material?.id??item.material)
+      const key=item.geo.id+'@'+(item.material?.id??item.material)+'@'+(item.pass||0)+'@'+item.shadow
       if(!copies.has(key)) copies.set(key,[])
       copies.get(key).push(item)
     }
@@ -343,24 +373,26 @@ function batches(items,material,shared=false) {
       const {geo,material:key}=parts[0]
       for(const mat of material.passes(key)) for(const pass of [mat,mat.enviPass]) if(pass) {
         const obj=new T.InstancedMesh(geo,pass,parts.length)
-        obj.renderOrder=pass.userData.renderPass||0
+        obj.renderOrder=order(pass,parts[0].pass)
+        obj.castShadow=parts[0].shadow!==false&&!!pass.userData.castShadow
+        if(obj.castShadow) obj.userData.shadowPass=shadowPass
         parts.forEach(({m},i)=>obj.setMatrixAt(i,m))
         group.add(obj)
       }
     }
     items=single
   }
-  for (const {geo,m,material:key,shadow} of items) if(geo) for(const mat of material.passes(key)) {
+  for (const {geo,m,material:key,shadow,pass=0} of items) if(geo) for(const mat of material.passes(key)) {
     const cell = place(m).divideScalar(24).floor().toArray().join()
     const colors=!!geo.attributes.color
-    const id = [mat.id,!!geo.index,cell,Object.keys(geo.attributes).sort().join(),shadow].join('@')
+    const id = [mat.id,pass,!!geo.index,cell,Object.keys(geo.attributes).sort().join(),shadow].join('@')
     if (!sets.has(id)) {
       const surface=colors?Object.assign(mat.clone(),{vertexColors:true}):mat
       // three.js does not copy shader callbacks when cloning a material.
       surface.onBeforeCompile=mat.onBeforeCompile
       surface.customProgramCacheKey=mat.customProgramCacheKey
       surface.enviPass=mat.enviPass
-      sets.set(id,{mat:surface,parts:[],shadow})
+      sets.set(id,{mat:surface,parts:[],shadow,pass})
     }
     const part=geo.clone().applyMatrix4(m)
     if(colors&&!mat.userData.legacyLighting) {
@@ -370,13 +402,17 @@ function batches(items,material,shared=false) {
     }
     sets.get(id).parts.push(part)
   }
-  for(const {mat,parts,shadow} of sets.values()) {
-    // Keep transparent meshes separate so that the renderer can sort them.
-    const geometries=mat.transparent||parts.length===1?parts:[mergeGeometries(parts)]
+  for(const {mat,parts,shadow,pass} of sets.values()) {
+    // Sorting needs separate transparent meshes. Shadow adjacency must
+    // also stay local to each solid. Welding two buildings along a common
+    // edge can open their stencil volumes and darken unrelated surfaces.
+    const separate=mat.transparent||parts.length===1||shared&&shadow!==false&&mat.userData.castShadow
+    const geometries=separate?parts:[mergeGeometries(parts)]
     for(const geo of geometries) if(geo) {
       const mesh=new T.Mesh(geo,mat)
-      mesh.renderOrder=mat.userData.renderPass||0
+      mesh.renderOrder=order(mat,pass)
       mesh.castShadow=shadow!==false&&!!mat.userData.castShadow
+      if(mesh.castShadow&&shared) mesh.userData.shadowPass=shadowPass
       mesh.receiveShadow=true
       group.add(mesh)
       if(mat.enviPass) group.add(Object.assign(new T.Mesh(geo,mat.enviPass),{renderOrder:mesh.renderOrder}))
@@ -515,14 +551,23 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     return templates.get(items).clone()
   }
   function makeGroups(nodes,parent) {
-    return nodes.map(({item})=>{
+    // Exec_Scene_Particles flag 0x100 submits the visible matrices
+    // together. Keep one instance buffer per child mesh and material.
+    const particles=new Map()
+    const groups=nodes.map(({item},i)=>{
+      if(level.sequence&&item.control?.code===0xc5&&(item.control.u[0]&256)&&
+        item.children.every(part=>part.geo&&!part.deform)) {
+        if(!particles.has(item.children)) particles.set(item.children,[])
+        particles.get(item.children).push(i)
+        return null
+      }
       if(item.print) {
         const font=fonts(item.control.links[0])
         if(!font) return null
         const obj=new T.Mesh(new T.BufferGeometry(),font.material)
         obj.matrixAutoUpdate=false
         obj.userData.pages=font.pages
-        obj.renderOrder=font.material.userData.renderPass||0
+        obj.renderOrder=order(font.material)
         parent.add(obj)
         return obj
       }
@@ -532,8 +577,26 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       obj.matrixAutoUpdate=false
       return obj
     })
+    groups.particles=[]
+    for(const [children,indices] of particles) for(const part of children)
+      for(const mat of material.passes(part.material)) {
+        const mesh=new T.InstancedMesh(part.geo,mat,indices.length)
+        mesh.renderOrder=order(mat,part.pass)
+        mesh.frustumCulled=false
+        mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+        parent.add(mesh)
+        groups.particles.push({mesh,indices,local:part.m})
+      }
+    return groups
   }
   function sync(nodes,groups,eye=camera) {
+    for(const {mesh,indices,local} of groups.particles||[]) {
+      const matrix=new T.Matrix4()
+      mesh.count=0
+      for(const i of indices) if(nodes[i].visible)
+        mesh.setMatrixAt(mesh.count++,matrix.multiplyMatrices(nodes[i].m,local))
+      mesh.instanceMatrix.needsUpdate=true
+    }
     groups.forEach((obj,i)=>{
       if(!obj) return
       obj.visible=nodes[i].visible
@@ -590,6 +653,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
   function dropStage(stage) {
     // Materials and textures are shared by all shots of the document.
     stage.scene.traverse(obj=>{
+      shadows?.release(obj)
       if(obj.isInstancedMesh) obj.dispose()
       obj.geometry?.dispose()
     })
@@ -623,11 +687,11 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     scene.add(world)
     actors=[]; lights=[]; pool=[]
     bitmap=!!preview
-    shadows=gl&&legacy?shadowRenderer(renderer):null
+    shadows=gl&&(legacy||level.sequence&&!doc.custom&&doc.version>=14)?shadowRenderer(renderer):null
     lamps=gl&&legacy?lampPositions(level.items,doc.names):null
     const renderViewport=gl?(op,n)=>renderBitmap(doc,op,n):undefined
-    // The pre-Material 2.0 demo pipeline composites in byte RGB.
-    const byteColor=!!(gl&&level.sequence&&doc.version<=13&&!doc.custom)
+    // Both generations of the demo renderer blend in byte RGB.
+    const byteColor=!!(gl&&level.sequence&&!doc.custom)
     material=surfaces(doc,result.skipped,legacy,shadows,lamps,byteColor?256:128,renderViewport,byteColor)
     post=gl&&(level.sequence||level.post||vp?compositor(renderer,level,material):legacy?lampGlow(renderer):null)
     introMaterial=sequence&&surfaces(doc,result.skipped)
@@ -865,6 +929,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     const lamps=[],moving=[]
     for(const node of nodes) if(node.item.chain) {
       node.line=chainLine(material(node.item.control.links[0]))
+      node.line.mesh.renderOrder=order(node.line.mesh.material)
       world.add(node.line.mesh)
     }
     function inspect(items,parent) {
@@ -873,6 +938,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
         if(item.deform) {
           const geo=item.geo.clone(),obj=new T.Mesh(geo,material(item.material))
           obj.frustumCulled=false
+          obj.renderOrder=order(obj.material,item.pass)
           obj.matrixAutoUpdate=false
           world.add(obj)
           moving.push({obj,item,parent})
@@ -889,7 +955,10 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     scene.add(ambient,...pool)
     const particles=level.systems.size||[...level.used].some(op=>op.code===0x63)
       ?effects(world,level,instance,makeGroups,sync,material):null
-    return {scene,nodes,groups,ambient,lamps,pool,moving,particles,eye:new T.PerspectiveCamera()}
+    const stage={scene,nodes,groups,ambient,lamps,pool,moving,particles,eye:new T.PerspectiveCamera()}
+    if(shadows) stage.drawPasses=(view,target,flags)=>
+      shadows.drawPasses(scene,view,pool,stage.sources,target,flags)
+    return stage
   }
   function updateStage(stage,shot,node,state,dt,aspect,first) {
     const {scene,nodes,groups,ambient,pool,lamps,particles,eye}=stage
@@ -920,7 +989,11 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     }
     for(const n of nodes) if(n.visible) {
       if(n.item.materialLink) material.update(n.item.materialLink,n)
-      if(n.ambient!==undefined) {ambient.color.add(new T.Color(n.ambient&0xffffff));lit=true}
+      if(n.ambient!==undefined) {
+        const space=material.byteColor?T.LinearSRGBColorSpace:T.SRGBColorSpace
+        ambient.color.add(new T.Color().setHex(n.ambient&0xffffff,space))
+        lit=true
+      }
       if(n.filter) stage.filters.push(n.filter)
     }
     stage.filters.sort((a,b)=>a.u[0]-b.u[0])
@@ -935,6 +1008,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       sources.push({p,pos,distance:pos.distanceToSquared(eye.position)})
     }
     sources.sort((a,b)=>a.distance-b.distance)
+    stage.sources=sources.map(s=>s.p)
     pool.forEach((light,i)=>{
       const source=sources[i]
       if(!source) {light.intensity=0;return}
@@ -942,7 +1016,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       light.position.copy(pos)
       light.color.setHex(p.light,material.byteColor?T.LinearSRGBColorSpace:T.SRGBColorSpace)
       light.intensity=p.power*Math.PI
-      light.distance=p.range
+      light.distance=p.range||1e15
       light.decay=0
     })
     for(const {obj,item,parent} of stage.moving) {
@@ -966,7 +1040,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     const shot=compile(doc,op,true)
     for(const reason of shot.skipped) level.skipped.add(reason)
     const stage=buildStage(shot),saved=renderer.getRenderTarget()
-    const target=new T.WebGLRenderTarget(n,n,{colorSpace:T.SRGBColorSpace})
+    const target=new T.WebGLRenderTarget(n,n,{colorSpace:material.byteColor?T.NoColorSpace:T.SRGBColorSpace})
     try {
       const state={time:0,switches:new Int32Array(256)}
       updateStage(stage,shot,{vars:[[0,0,0,0]]},state,0,1,false)

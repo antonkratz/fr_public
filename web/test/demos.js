@@ -6,7 +6,10 @@ import {readFileSync} from 'node:fs'
 import {readWerk,defaultOutput} from '../src/werk.js'
 import {compile} from '../src/geometry.js'
 import {bitmapReader} from '../src/bitmap.js'
-import {demoCamera} from '../src/camera.js'
+import {demoCamera,applyCamera} from '../src/camera.js'
+import {materialInputs} from '../src/material20.js'
+import {Matrix4,PerspectiveCamera,PlaneGeometry,Vector3} from 'three'
+import {explode} from '../src/deform.js'
 import {rig,pose} from '../src/runtime.js'
 
 function load(name) {
@@ -124,9 +127,17 @@ for(const suffix of ['','_c']) test('Debris 9241'+suffix+' switches city shots a
   assert.equal(renders,1)
   const first=frame(0).instances[0]
   assert.equal(first.event.name,'cam.debris.01')
+  const pass=name=>first.scene.items.find(i=>i.material===name).pass
+  assert.equal(pass('m.window.single01-on'),0)
+  assert.equal(pass('m.mobile-hole.01'),4)
+  assert.equal(pass('m.sky.04'),8)
   assert.ok(!level.used.has(demo.doc.ops[253]),'later city was built eagerly')
   const start=demoCamera(first.scene,{time:0,nodes:[]},first)
   assert.deepEqual(start.matrix.elements.slice(12,15),[-21.928869247436523,19.613210678100586,5.920006275177002])
+  const camera=new PerspectiveCamera()
+  applyCamera(camera,start)
+  const sky=new Vector3(0,0,-start.far*2).applyMatrix4(camera.projectionMatrix)
+  assert.ok(sky.z<1&&sky.z>0)
   const mid=frame(16).instances[0]
   assert.equal(mid.scene,first.scene)
   assert.notDeepEqual(demoCamera(mid.scene,{time:16*60/196,nodes:[]},mid).matrix.elements,start.matrix.elements)
@@ -136,4 +147,52 @@ for(const suffix of ['','_c']) test('Debris 9241'+suffix+' switches city shots a
   assert.ok(new Set(city.scene.items.map(i=>i.geo)).size<3000)
   assert.equal(frame(64).instances[0].event.name,'cam.visuals.02')
   assert.equal(checkTimeline(demo),74)
+})
+
+test('Debris combines stacked brick layers with a linked bump map in byte RGB',()=>{
+  const {doc}=load('debris/debris_9241')
+  const slots=materialInputs(doc.names.get('m.bricks.03g-3'),doc.names)
+  assert.equal(slots[0].links[0],'t.bricks.03g')
+  assert.equal(slots[1].links[0],'r.bricks.ov-8-01')
+  assert.equal(slots[4],doc.names.get('b.bricks.05'))
+  const image=bitmapReader(doc,128)(slots[0])
+  const [r,g,b]=[0,1,2].map(c=>image.reduce((sum,x,i)=>sum+(i%4===c?x:0),0)/16384)
+  assert.ok(r>g&&g>b&&g>65&&b>50)
+})
+
+test('Explode keeps cap normals separate from side normals when a letter breaks up',()=>{
+  const f=new Float32Array(21),u=new Uint32Array(f.buffer)
+  f[3]=.25
+  f[8]=f[9]=f[10]=1
+  const [piece]=explode([{geo:new PlaneGeometry(),m:new Matrix4(),pass:4}],{f,u})
+  assert.equal(piece.pass,4)
+  const {position,normal}=piece.geo.attributes
+  assert.equal(normal.getZ(0),1)
+  assert.equal(normal.getZ(3),-1)
+  assert.equal(Math.abs(normal.getZ(6)),0)
+  const original=position.array.slice()
+  piece.deform(.5,position)
+  assert.notDeepEqual(position.array,original)
+  piece.deform(0,position)
+  assert.deepEqual(position.array,original)
+})
+
+test('Debris particles follow the connected spline and Scene Add sets the sky explosion time',()=>{
+  const {level}=load('debris/debris_9241_c')
+  function at(time) {
+    const [shot]=level.sequence.frame(time).instances
+    const nodes=rig(shot.scene.items)
+    pose(nodes,shot.scene,{time},0,null,shot.vars,shot.curve)
+    return {nodes,shot}
+  }
+  const particle=at(233).nodes.find(n=>n.visible&&n.item.particlePath)
+  const local=particle.item.particlePath(particle.vars[11][0],0)
+  const center=particle.item.m.clone().multiply(local.matrix)
+  const offset=center.invert().multiply(particle.m)
+  assert.ok(new Vector3().setFromMatrixPosition(offset).length()<4)
+  const {nodes,shot}=at(386.6)
+  const sky=nodes.find(n=>n.item.children?.some(i=>i.deform&&i.material==='m_sky03_backn'))
+  assert.equal(sky.vars[0][0],shot.vars[0][0]*8)
+  const {position,uv}=sky.item.children.find(i=>i.deform).geo.attributes
+  assert.ok(position.getY(0)>120&&uv.getY(0)<.05)
 })

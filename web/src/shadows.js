@@ -24,7 +24,8 @@ export function shadowTopology(geo) {
       edges.get(key).push({face,a,b})
     }
   }
-  return {vertices,faces,edges:[...edges.values()]}
+  const adjacent=[...edges.values()]
+  return {vertices,faces,edges:adjacent,closed:adjacent.every(pair=>pair.length===2)}
 }
 
 // A closed volume is needed for the depth-fail stencil test, including when
@@ -39,15 +40,42 @@ export function shadowVolume(topology,light,distance=10000) {
     d.toArray(positions,(i+n)*3)
   }
   const front=faces.map(({ids,normal})=>normal.dot(light)>normal.dot(vertices[ids[0]]))
-  for(let i=0;i<faces.length;i++) if(front[i]) {
+  // UpdateShadowCacheJob places each triangle on one cap. Start the
+  // volume behind the caster to keep its lit surface out of the stencil.
+  // An open surface has no back faces to form the near cap.
+  for(let i=0;i<faces.length;i++) {
     const [a,b,c]=faces[i].ids
-    indices.push(a,b,c,c+n,b+n,a+n)
+    if(front[i]) {
+      indices.push(c+n,b+n,a+n)
+      if(!topology.closed) indices.push(a,b,c)
+    } else if(topology.closed) indices.push(c,b,a)
   }
   for(const adjacent of edges) for(const edge of adjacent) {
     if(!front[edge.face]) continue
     if(adjacent.some(other=>other!==edge && front[other.face] && other.a===edge.b && other.b===edge.a)) continue
     const {a,b}=edge
     indices.push(a,a+n,b+n,a,b+n,b)
+  }
+  const geo=new T.BufferGeometry()
+  geo.setAttribute('position',new T.BufferAttribute(positions,3))
+  geo.setIndex(indices)
+  return geo
+}
+
+// Build one volume buffer per batch. Each placement has its own silhouette
+// because its local light position differs. The mesh and the light are
+// usually stationary throughout a shot, so cache the combined buffer.
+function instanceVolumes(mesh,topology,light) {
+  const stride=topology.vertices.length*2
+  const positions=new Float32Array(mesh.count*stride*3),indices=[]
+  const m=new T.Matrix4(),inverse=new T.Matrix4(),p=new T.Vector3()
+  for(let i=0;i<mesh.count;i++) {
+    mesh.getMatrixAt(i,m)
+    p.copy(light).applyMatrix4(inverse.copy(m).invert())
+    const volume=shadowVolume(topology,p)
+    volume.attributes.position.applyMatrix4(m)
+    positions.set(volume.attributes.position.array,i*stride*3)
+    for(const index of volume.index.array) indices.push(index+i*stride)
   }
   const geo=new T.BufferGeometry()
   geo.setAttribute('position',new T.BufferAttribute(positions,3))
@@ -96,9 +124,11 @@ export function shadowRenderer(renderer,{scale=1}={}) {
       entry.mesh.matrixAutoUpdate=false
       entries.set(slot,entry)
     }
-    if(!entry.light.equals(local)) {
+    if(!entry.light.equals(local)||entry.version!==mesh.instanceMatrix?.version) {
       if(entry.mesh.geometry) {assets.delete(entry.mesh.geometry);entry.mesh.geometry.dispose()}
-      entry.mesh.geometry=shadowVolume(topologies.get(mesh.geometry),local)
+      const topology=topologies.get(mesh.geometry)
+      entry.mesh.geometry=mesh.isInstancedMesh?instanceVolumes(mesh,topology,local):shadowVolume(topology,local)
+      entry.version=mesh.instanceMatrix?.version
       assets.add(entry.mesh.geometry)
       entry.light.copy(local)
     }
@@ -106,7 +136,40 @@ export function shadowRenderer(renderer,{scale=1}={}) {
     entry.used=frame
     return entry.mesh
   }
-  function draw(scene,camera,pool,lights) {
+  // RenderPaintJobs clears the stencil after each light. End the
+  // lifetime of its mask at the same pass boundary, even if the next
+  // pass uses the very same material and light.
+  function drawPasses(scene,camera,pool,lights,output,flags) {
+    uniforms.indices.value.setScalar(-1)
+    const objects=[],passes=new Set(),casters=new Map()
+    if(!(flags&48)&&lights.some(p=>p.lightFlags&2)) scene.traverseVisible(obj=>{
+      if(!obj.isMesh&&!obj.isLine&&!obj.isPoints) return
+      objects.push(obj)
+      passes.add(obj.renderOrder>>1)
+      if(!obj.castShadow) return
+      const pass=obj.userData.shadowPass??(obj.renderOrder>>1)
+      if(!casters.has(pass)) casters.set(pass,[])
+      casters.get(pass).push(obj)
+    })
+    if(!casters.size) {
+      renderer.render(scene,camera)
+      return renderer.info.render.triangles
+    }
+    let triangles=0
+    try {
+      for(const pass of [...passes].sort((a,b)=>a-b)) {
+        for(const obj of objects) obj.visible=(obj.renderOrder>>1)===pass
+        if(casters.has(pass)) draw(scene,camera,pool,lights,output,casters.get(pass))
+        else uniforms.indices.value.setScalar(-1)
+        renderer.render(scene,camera)
+        triangles+=renderer.info.render.triangles
+      }
+    } finally {
+      for(const obj of objects) obj.visible=true
+    }
+    return triangles
+  }
+  function draw(scene,camera,pool,lights,output,passCasters) {
     frame++
     if(frame%120===0) for(const [mesh,entries] of cache) {
       for(const [slot,entry] of entries) if(frame-entry.used>300) {
@@ -122,7 +185,8 @@ export function shadowRenderer(renderer,{scale=1}={}) {
         pool[i].position.distanceTo(camera.position)<camera.far+pool[i].distance) selected.push(i)
     uniforms.indices.value.set(-1,-1,-1,-1)
     if(!selected.length) return
-    renderer.getDrawingBufferSize(size)
+    if(output) size.set(output.width,output.height)
+    else renderer.getDrawingBufferSize(size)
     target.setSize(Math.max(1,Math.floor(size.x*scale)),Math.max(1,Math.floor(size.y*scale)))
     uniforms.size.value.copy(size)
     const oldTarget=renderer.getRenderTarget(),oldAuto=renderer.autoClear,oldBackground=scene.background,oldOverride=scene.overrideMaterial
@@ -130,13 +194,15 @@ export function shadowRenderer(renderer,{scale=1}={}) {
     renderer.getClearColor(clearColor)
     renderer.autoClear=false
     scene.updateMatrixWorld(true)
-    const casters=[],hidden=[]
+    const casters=passCasters||[],hidden=[]
     scene.traverseVisible(obj=>{
-      if(obj.isMesh&&obj.castShadow&&obj.geometry?.attributes.position) casters.push(obj)
       if(!obj.isMesh) return
-      if(!obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere()
-      sphere.copy(obj.geometry.boundingSphere).applyMatrix4(obj.matrixWorld)
-      if(obj.isInstancedMesh||obj.material?.depthWrite===false||sphere.distanceToPoint(camera.position)>camera.far) hidden.push(obj)
+      if(!passCasters&&obj.castShadow&&obj.geometry?.attributes.position) casters.push(obj)
+      if(!output) {
+        if(!obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere()
+        sphere.copy(obj.geometry.boundingSphere).applyMatrix4(obj.matrixWorld)
+      }
+      if(obj.material?.depthWrite===false||(!output&&(obj.isInstancedMesh||sphere.distanceToPoint(camera.position)>camera.far))) hidden.push(obj)
     })
     try {
       renderer.setRenderTarget(target)
@@ -154,8 +220,9 @@ export function shadowRenderer(renderer,{scale=1}={}) {
         renderer.clear(false,false,true)
         volumes.clear()
         for(const mesh of casters) {
-          if(!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere()
-          sphere.copy(mesh.geometry.boundingSphere).applyMatrix4(mesh.matrixWorld)
+          const bounds=mesh.isInstancedMesh?mesh:mesh.geometry
+          if(!bounds.boundingSphere) bounds.computeBoundingSphere()
+          sphere.copy(bounds.boundingSphere).applyMatrix4(mesh.matrixWorld)
           if(sphere.distanceToPoint(light.position)>light.distance) continue
           volumes.add(volume(mesh,light,i))
         }
@@ -180,5 +247,12 @@ export function shadowRenderer(renderer,{scale=1}={}) {
     for(const geo of assets) geo.dispose()
     target.dispose();depth.dispose();front.dispose();back.dispose();quad.geometry.dispose();overlay.dispose()
   }
-  return {uniforms,draw,dispose}
+  function release(mesh) {
+    for(const entry of cache.get(mesh)?.values()||[]) {
+      assets.delete(entry.mesh.geometry)
+      entry.mesh.geometry.dispose()
+    }
+    cache.delete(mesh)
+  }
+  return {uniforms,draw,drawPasses,release,dispose}
 }

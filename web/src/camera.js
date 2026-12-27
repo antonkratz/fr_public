@@ -82,6 +82,10 @@ export function applyCamera(camera,view,free=false) {
   camera.fov=360/Math.PI*Math.atan(1/y)
   camera.updateProjectionMatrix()
   const p=camera.projectionMatrix.elements
+  // sMaterialEnv uses q=1 in perspective, with no far clipping plane.
+  // Convert the D3D depth interval [0,1] to WebGL's [-1,1].
+  p[10]=-1
+  p[14]=-2*view.near
   p[0]=Math.max(.0001,view.zoomX)
   p[8]=-view.centerX
   p[9]=-view.centerY
