@@ -52,7 +52,9 @@ function unpack(bytes,w,h,page,metrics) {
 function raster(op,w,h,page,metrics,padding) {
   const {u,f,text}=op,xs=w*4,ys=h*4
   const ctx=new OffscreenCanvas(xs,ys).getContext('2d',{willReadFrequently:true})
-  const font=(text[1]||'Arial').replace(/["\\\n\r]/g,'')
+  // Old font pages can lack both a name and a saved coverage mask.
+  const fallback=page&&u.length===8?'Times New Roman':'Arial'
+  const font=(text[1]||fallback).replace(/["\\\n\r]/g,'')
   const size=Math.min(8192,Math.max(1,Math.trunc(ys*Math.abs(f[2]))))
   ctx.font=size+'px "'+font+'", '+(/times|serif/i.test(font)?'serif':'sans-serif')
   ctx.fillStyle='white'

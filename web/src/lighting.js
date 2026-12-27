@@ -56,11 +56,11 @@ export function updateLights(lights,pool,camera) {
 // genmaterial.cpp draws ambient + vertex color, adds the visible point
 // lights, then multiplies by the texture at 2x. All passes use byte RGB.
 // Convert once at the end so three.js can still handle the output target.
-export function legacyMaterial(mat,ambient,lit,diffuse=[1,1,1],dynamic=true,shadows=null,lamps=null) {
+export function legacyMaterial(mat,ambient,lit,diffuse=[1,1,1],dynamic=true,shadows=null,lamps=null,byteColor=false,textured=true) {
   mat.userData.legacyLighting={ambient,lit,diffuse,dynamic}
   mat.toneMapped=false
   const count=lamps?.length||0
-  mat.customProgramCacheKey=()=>`werk-${lit}-${dynamic}-${!!shadows}-${count}`
+  mat.customProgramCacheKey=()=>`werk-${lit}-${dynamic}-${!!shadows}-${count}-${byteColor}-${textured}`
   mat.onBeforeCompile=shader=>{
     shader.uniforms.werkAmbient={value:new T.Color(...ambient)}
     shader.uniforms.werkDiffuse={value:new T.Color(...diffuse)}
@@ -109,7 +109,7 @@ export function legacyMaterial(mat,ambient,lit,diffuse=[1,1,1],dynamic=true,shad
             light+=source.color*(RECIPROCAL_PI*amount)*(werkDiffuse*lambert+specular*specularStrength*highlight);
           }
         #endif
-        result*=2.*clamp(light,0.,1.);
+        result*=${textured?'2.':'1.'}*clamp(light,0.,1.);
         #if WERK_LAMPS > 0
           float spill=0.;
           for(int i=0;i<WERK_LAMPS;i++) {
@@ -120,7 +120,7 @@ export function legacyMaterial(mat,ambient,lit,diffuse=[1,1,1],dynamic=true,shad
           result+=vec3(1.,.67,.29)*spill*spill*(.4+diffuseColor.rgb);
         #endif
       #endif
-      vec3 outgoingLight=sRGBTransferEOTF(vec4(clamp(result,0.,1.),1.)).rgb;
+      vec3 outgoingLight=${byteColor?'clamp(result,0.,1.)':'sRGBTransferEOTF(vec4(clamp(result,0.,1.),1.)).rgb'};
       #include <opaque_fragment>
       #include <colorspace_fragment>
       #include <fog_fragment>

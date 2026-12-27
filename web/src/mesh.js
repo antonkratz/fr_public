@@ -1,6 +1,6 @@
 import * as T from 'three'
-import {noise} from './bitmap.js'
-import {forEdges,channels,edgeKey,diagonal,rebuild,selectEdges,selectFaces,share,tangents} from './crease.js'
+import {noise,werkRandom} from './bitmap.js'
+import {cubicProjection,forEdges,channels,edgeKey,diagonal,rebuild,selectEdges,selectFaces,share,tangents} from './crease.js'
 import {srt} from './animation.js'
 
 const V=T.Vector3, tau=Math.PI*2
@@ -65,15 +65,8 @@ export function transfer(items,{u,f}) {
 // first, then vertices, then faces. Ratio and seed are both bytes.
 function randomSelection(ratio,seed) {
   seed=Math.imul(seed,31744)^(seed<<23)
-  const mix=(Math.imul(seed,139)+Math.trunc(Math.imul(seed,121)/17))|0
-  let state=0
-  function draw() {
-    const first=Math.imul(state,0x343fd)+0x269ec3
-    state=Math.imul(first,0x343fd)+0x269ec3
-    return ((first>>>18)&255)<=ratio
-  }
-  for(let i=0;i<4;i++) {state^=mix;draw()}
-  return draw
+  const draw=werkRandom(seed)
+  return ()=>(draw()>>>24)<=ratio
 }
 
 // Combine the three independent eight-bit mask sets. Never change the
@@ -170,6 +163,133 @@ function select(item,{code,u,f}) {
   return {...item,vertices,faces,seams}
 }
 
+// GenMesh::Subdivide operates on logical faces. Split UVs and normals
+// must not turn the six sides of a cube into six independent surfaces.
+function subdivide(item,alpha,selection) {
+  const {geo,seams:{points,edges}}=item,idx=geo.index.array
+  if(idx.length>1800000) throw Error('Mesh refinement limit')
+  const rings=new Map()
+  forEdges(idx,item.seams,(key,i,j)=>{
+    if(j<0||!(edges.get(key)&diagonal)) return
+    const prev=k=>k%3?k-1:k+2
+    rings.set(Math.floor(i/3),[idx[i],idx[prev(j)],idx[j],idx[prev(i)]])
+    rings.set(Math.floor(j/3),null)
+  })
+  const pos=geo.attributes.position
+  const positions=Array.from({length:pos.count},(_,i)=>at(pos,i))
+  const newPoints=Array.from(points),bits=Array.from(item.vertices||new Uint8Array(pos.count))
+  // Logical IDs can be sparse after splitting a mesh by material.
+  let nextPoint=points.reduce((max,id)=>Math.max(max,id+1),0)
+  const weights=[],sums=new Map(),lines=new Map(),polygons=[],untouched=[]
+  function insert(vertices,id) {
+    const index=positions.length,p=new V()
+    for(const i of vertices) p.add(positions[i])
+    positions.push(p.divideScalar(vertices.length))
+    weights.push(vertices)
+    newPoints.push(id??nextPoint++)
+    bits.push(vertices.reduce((b,i)=>b|bits[i],0))
+    return index
+  }
+  for(let i=0;i<idx.length/3;i++) {
+    const rim=rings.has(i)?rings.get(i):Array.from(idx.subarray(3*i,3*i+3))
+    if(!rim) continue
+    const mask=item.faces?.[i]||0
+    if(!selected(mask,selection)) {
+      untouched.push({rim,mask})
+      continue
+    }
+    const center=insert(rim)
+    bits[center]=mask
+    const mid=rim.map((a,j)=>{
+      const b=rim[(j+1)%rim.length],key=edgeKey(points[a],points[b])
+      if(!sums.has(points[a])) sums.set(points[a],{sum:new V(),count:0})
+      const acc=sums.get(points[a])
+      acc.sum.add(positions[b]).add(positions[center])
+      acc.count+=2
+      if(!lines.has(key)) lines.set(key,{copies:new Map(),centers:[],flags:edges.get(key)||0})
+      const line=lines.get(key),copy=edgeKey(a,b)
+      line.centers.push(center)
+      if(!line.copies.has(copy)) {
+        const m=insert([a,b],line.id)
+        line.id??=newPoints[m]
+        line.copies.set(copy,m)
+      }
+      return line.copies.get(copy)
+    })
+    polygons.push({rim,mid,center,mask})
+  }
+  // On a selection boundary, retain the unsplit neighbor but include
+  // the shared midpoint in its rim. Do not leave a gap in the surface.
+  const edgesOut=new Map(),indices=[],faces=[]
+  for(const {rim,mask} of untouched) {
+    const ring=[]
+    for(const [j,a] of rim.entries()) {
+      ring.push(a)
+      const b=rim[(j+1)%rim.length],key=edgeKey(points[a],points[b])
+      const line=lines.get(key)
+      if(!line) {
+        if(edges.has(key)) edgesOut.set(key,edges.get(key))
+        continue
+      }
+      const copy=edgeKey(a,b)
+      if(!line.copies.has(copy)) line.copies.set(copy,insert([a,b],line.id))
+      ring.push(line.copies.get(copy))
+    }
+    if(ring.length===4&&rim.length===4) {
+      const [a,b,c,d]=ring
+      indices.push(a,b,d,b,c,d)
+      edgesOut.set(edgeKey(points[b],points[d]),diagonal)
+      faces.push(mask,mask)
+    } else if(ring.length===3) {
+      indices.push(...ring)
+      faces.push(mask)
+    } else {
+      const center=insert(rim)
+      for(const [i,a] of ring.entries()) {
+        indices.push(a,ring[(i+1)%ring.length],center)
+        faces.push(mask)
+      }
+    }
+  }
+  const seams={points:Uint32Array.from(newPoints),edges:edgesOut,tangents:item.seams.tangents}
+  const boundary=new Map()
+  for(const line of lines.values()) if(line.centers.length===1) {
+    const [a,b]=weights[line.copies.values().next().value-pos.count]
+    for(const [i,j] of [[a,b],[b,a]]) {
+      if(!boundary.has(points[i])) boundary.set(points[i],new V())
+      boundary.get(points[i]).add(positions[j])
+    }
+  }
+  for(let i=0;i<pos.count;i++) {
+    const acc=sums.get(points[i])
+    if(boundary.has(points[i])) positions[i].multiplyScalar(1-alpha/4).addScaledVector(boundary.get(points[i]),alpha/8)
+    else if(acc) positions[i].multiplyScalar(1-4*alpha/acc.count).addScaledVector(acc.sum,4*alpha/(acc.count**2))
+  }
+  for(const {copies,centers,flags} of lines.values()) for(const i of copies.values()) {
+    if(centers.length===2) positions[i].multiplyScalar(1-alpha*.5)
+      .addScaledVector(positions[centers[0]],alpha*.25).addScaledVector(positions[centers[1]],alpha*.25)
+    if(flags) for(const j of weights[i-pos.count]) seams.edges.set(edgeKey(newPoints[i],points[j]),flags)
+  }
+  for(const {rim,mid,center,mask} of polygons) for(let j=0;j<rim.length;j++) {
+    const a=rim[j],b=mid[j],d=mid[(j+rim.length-1)%rim.length]
+    indices.push(a,b,d,b,center,d)
+    seams.edges.set(edgeKey(newPoints[b],newPoints[d]),diagonal)
+    faces.push(mask,mask)
+  }
+  const out=new T.BufferGeometry().setFromPoints(positions)
+  out.setIndex(indices)
+  for(const [name,attr] of Object.entries(geo.attributes)) {
+    if(['position','normal','tangent'].includes(name)) continue
+    const n=attr.itemSize,data=new Float32Array(positions.length*n)
+    data.set(attr.array)
+    weights.forEach((source,i)=>{
+      for(let k=0;k<n;k++) for(const j of source) data[(pos.count+i)*n+k]+=data[j*n+k]/source.length
+    })
+    out.setAttribute(name,new T.BufferAttribute(data,n))
+  }
+  return rebuild({...item,geo:out,vertices:Uint8Array.from(bits),faces:Uint8Array.from(faces),seams},true)
+}
+
 // Operate on indexed triangles. Share new edge points between neighboring
 // triangles, and add extrusion walls only along a selection's boundary.
 function topology(item,{code,u,f},rings=1) {
@@ -240,7 +360,7 @@ function topology(item,{code,u,f},rings=1) {
     for(let k=0;k<3;k++) scale.setComponent(k,Math.sign(f[7+k])*Math.abs(f[7+k])**(1/count))
     rotation.set(...vector(f,10).multiplyScalar(tau/count).toArray(),'ZYX')
   }
-  // A directional extrusion can add all rings in one pass. Only the
+  // Mesh_Extrude retains the original normals across rings. Only the
   // final ring carries the selected cap. The intermediate walls stay put.
   if(copies.size*rings>1000000) throw Error('Mesh refinement limit')
   if(code===0x9a||code===0x90) for(let ring=0;ring<rings;ring++) {
@@ -252,8 +372,11 @@ function topology(item,{code,u,f},rings=1) {
       const v=points[previous].clone().sub(center)
       if(code===0x90) v.multiplyScalar(1-f[2]).addScaledVector(at(geo.attributes.normal,i),f[1])
       else {
-        if((u[2]&6)===0||(u[2]&6)===6)
-          offset.copy(at(geo.attributes.normal,i)).multiply(vector(f,4)).divideScalar(u[3])
+        if((u[2]&6)===0||(u[2]&6)===6) {
+            offset.copy(at(geo.attributes.normal,i))
+            if(ring) offset.applyEuler(new T.Euler(...vector(f,10).multiplyScalar(tau*ring/u[3]).toArray(),'ZYX'))
+            offset.multiply(vector(f,4)).divideScalar(u[3])
+          }
         if(local) v.multiply(scale).applyEuler(rotation).add(offset)
         else v.add(offset).multiply(scale).applyEuler(rotation)
       }
@@ -409,14 +532,16 @@ export function modify(items,op,read) {
     item={...item,geo,m:new T.Matrix4()}
     if([0x87,0x90,0x93,0x9a,0xa3].includes(code)) {
       const count=code===0x87?u[2]:code===0x9a?u[3]:1
-      if(code===0x9a&&count>1&&count<=255&&[2,4].includes(u[2]&6)&&!(u[1]&u[0])&&!(u[2]&8))
+      if(code===0x9a&&count>1&&count<=255&&[0,2,4].includes(u[2]&6)&&!(u[1]&u[0])&&!(u[2]&8))
         return topology(item,op,count)
       if(count>8) throw Error('Too many mesh refinements')
-      for(let j=0;j<count;j++) item=topology(item,op)
+      for(let j=0;j<count;j++) item=code===0x87&&item.seams&&f[1]?
+        subdivide(item,f[1],u[0]):topology(item,op)
       return item
     }
     const {position:p,uv,normal}=geo.attributes
     const mat=code===0xad?null:srt(f,1)
+    if(code===0xa5&&item.seams&&(u[10]===0||u[10]===3)) return cubicProjection(item,mat,u[0],u[10]===0)
     // Mesh_Color accumulates irradiance. Unlit vertices start at black.
     if(code===0xad&&!geo.attributes.color)
       geo.setAttribute('color',new T.BufferAttribute(new Float32Array(p.count*3),3))
@@ -435,7 +560,7 @@ export function modify(items,op,read) {
       }
       if(code===0xa5) {
         const {x,y,z}=v.applyMatrix4(mat)
-        if(u[10]===1||u[10]===2) uv.setXY(i,.5+Math.atan2(x,z)/tau,u[10]===1?y:.5+Math.atan2(y,Math.hypot(x,z))/Math.PI)
+        if(u[10]===1||u[10]===2) uv.setXY(i,.5-Math.atan2(x,z)/tau,u[10]===1?-y:.5-Math.atan2(y,Math.hypot(x,z))/Math.PI)
         else {
           n.transformDirection(mat)
           const a=Math.abs(n.x),b=Math.abs(n.y),c=Math.abs(n.z)

@@ -60,6 +60,53 @@ for(const version of ['final','party']) test('Theta '+version+' executes the ima
   assert.equal(checkTimeline(demo),version==='party'?21:20)
 })
 
+test('Theta builds the pyramid, rings, circular platforms and half torus from operators',()=>{
+  const {doc,frame}=load('theta/theta_final')
+  const read=bitmapReader(doc,256)
+  const rings=read(doc.names.get('tex.BWCircle'))
+  for(let i=0;i<10;i++) {
+    const x=128+Math.round((i+.5)*12.8)
+    assert.equal(rings[4*(128*256+x)],i%2*255)
+  }
+  const wave=read(doc.names.get('tex.BWTriWave'))
+  assert.ok(wave[4*(32*256+128)]>200)
+  assert.ok(wave[4*(192*256+128)]<20)
+  const mesh=id=>{
+    const item=compile(doc,doc.ops[id]).items[0]
+    const geo=item.geo.clone().applyMatrix4(item.m)
+    geo.computeBoundingBox()
+    return geo
+  }
+  const pyramid=mesh(1430),arc=mesh(872)
+  assert.equal(pyramid.index.count,24)
+  assert.ok(Math.abs(pyramid.boundingBox.max.y-.837)<.0001)
+  assert.ok(arc.boundingBox.min.z>=-1e-6&&arc.boundingBox.max.z>1)
+  const cap=mesh(70).attributes.uv
+  assert.ok(Math.max(...cap.array.filter((_,i)=>i%2))-Math.min(...cap.array.filter((_,i)=>i%2))>.99)
+  assert.ok(frame(241.5).instances[0].vars[15].every(x=>Math.abs(x-241.5)<1e-8))
+})
+
+test('Seeking Theta restores the eye captures and replays the same Walk pose',()=>{
+  const {level}=load('theta/theta_final')
+  const seek=level.sequence.frame(199,100)
+  assert.deepEqual(seek.instances.map(n=>n.event.name),['g10rttfinale','g10rttfinale','generation12'])
+  assert.ok(seek.instances[0].time<196)
+  const shot=seek.instances.at(-1)
+  const sample=(nodes,time)=>{
+    const [node]=level.sequence.frame(time,time-.01).instances
+    assert.equal(node.scene,shot.scene)
+    pose(nodes,shot.scene,{time},0,null,node.vars,node.curve)
+    const body=nodes.find(n=>n.item.control.code===0xc8)
+    return [body.m.elements.slice(12,15),body.vars[16],body.vars[17]]
+  }
+  const nodes=rig(shot.scene.items),direct=sample(nodes,199)
+  assert.ok(direct[0][2]>15&&direct[0][2]<25)
+  assert.notDeepEqual(direct[1],direct[2])
+  assert.notDeepEqual(sample(nodes,198),direct)
+  assert.deepEqual(sample(nodes,199),direct)
+  assert.equal(level.sequence.frame(200,199).instances.length,1)
+})
+
 for(const suffix of ['','_c']) test('Debris 9241'+suffix+' switches city shots and follows the camera spline',()=>{
   const demo=load('debris/debris_9241'+suffix),{frame,level}=demo
   // Bitmap Render consumes a viewport, which must never be read as a bitmap.

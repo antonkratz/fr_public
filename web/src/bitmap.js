@@ -10,7 +10,7 @@ const tau = Math.PI*2
 
 // Bake the legacy material combiner in its original byte color space.
 // Extend the tile period when a detail layer repeats less often than the base.
-export function materialMap(op,stores,read,n) {
+export function materialMap(op,stores,read,n,animateUV=false) {
   const {u,f,links}=op
   const layers=[],textures=new Map()
   const multi=!!(u[48]&0x1e)
@@ -24,7 +24,7 @@ export function materialMap(op,stores,read,n) {
     const scale=transform===1?f[24+slot]:1
     while(period<8 && !Number.isInteger(scale*period)) period*=2
     const tex={pixels:read(source),slot,scale,flags,index:0}
-    if(transform===2) {
+    if(transform===2&&!(animateUV&&op.program?.length)) {
       const m=srt(f,34).elements
       tex.matrix=[m[0],m[4],m[12],m[1],m[5],m[13]]
     } else if(transform===3) {
@@ -87,6 +87,20 @@ export function materialMap(op,stores,read,n) {
   return {data,width,repeat:direct?first.scale:1/period,flags:first?.flags??2,
     envi:!multi&&textures.has(2)?u[1]>>4&3:0}
 }
+// _types.cpp uses two steps per draw. Integer consumers use the full
+// word, while sFGetRnd keeps only the low 30 bits.
+export function werkRandom(seed) {
+  const mix=Math.imul(seed,139)+Math.trunc(Math.imul(seed,121)/17)
+  let state=0
+  function draw() {
+    const first=Math.imul(state,0x343fd)+0x269ec3
+    state=Math.imul(first,0x343fd)+0x269ec3
+    return (((first<<6)&0xffff0000)|((state>>>10)&65535))>>>0
+  }
+  for(let i=0;i<4;i++) {state^=mix;draw()}
+  return draw
+}
+
 export function hash(x,y,seed) {
   let n = Math.imul(x,374761393)+Math.imul(y,668265263)+Math.imul(seed,1013904223)
   n = Math.imul(n^(n>>>13),1274126177)
@@ -360,9 +374,11 @@ export function bitmapReader(doc,n,skipped=new Set(),renderViewport) {
     if([0x3c,0x3e,0x43].includes(code)) return remap(n,code,u,f,a,b,out,index)
     if(code===0x28) {
       out.set(a)
-      for(let j=0;j<Math.min(n*n*4,Math.ceil(n*n*u[2]/4096));j++) {
-        const i=index(n*hash(j,0,u[3]),n*hash(j,1,u[3]))
-        for(let c=0;c<4;c++) out[i+c]=mix(channel(u[0],c),channel(u[1],c),hash(j,2,u[3]))
+      const draw=werkRandom(u[3])
+      const count=Math.max(1,Math.min(n*n*4,Math.floor(n*n*u[2]/4096)))
+      for(let j=0;j<count;j++) {
+        const f=(draw()&65535)/65536,i=4*(draw()%(n*n))
+        for(let c=0;c<4;c++) out[i+c]=mix(channel(u[0],c),channel(u[1],c),f)
       }
       return out
     }
@@ -458,12 +474,27 @@ export function bitmapReader(doc,n,skipped=new Set(),renderViewport) {
           if (u[9]) { dx = Math.abs(dx-Math.round(dx)); dy = Math.abs(dy-Math.round(dy)) }
           dx = Math.max(0,dx-f[4])/(f[2]||.00001)
           dy = Math.max(0,dy-f[5])/(f[3]||.00001)
-          t = sat(1-dx*dx-dy*dy)**(1/(f[8]||.001))*f[7]
+          // Bitmap_GlowRect uses the original or corrected gamma table
+          // and either an elliptical or rectangular distance field.
+          const d=sat(u[10]&2?Math.max(dx,dy):dx*dx+dy*dy)
+          const power=.25/(f[8]||1/65536)
+          t = sat((u[10]&1?(1-d)**power:1-d**(2*power))*f[7])
           break
         }
-        case 0x2c:
-          s = index(n*(f[3]+((X-.5)*cs+(Y-.5)*sn)/(f[1]||1)), n*(f[4]+((Y-.5)*cs-(X-.5)*sn)/(f[2]||1)))
-          break
+        case 0x2c: {
+          // Bitmap_Rotate scales before rotating the sampling coordinates.
+          const dx=(x-n/2)/(f[1]||1),dy=(y-n/2)/(f[2]||1)
+          let px=n*f[3]+cs*dx-sn*dy,py=n*f[4]+sn*dx+cs*dy
+          if(u[5]&1) px=Math.max(0,Math.min(n-1,px))
+          if(u[5]&2) py=Math.max(0,Math.min(n-1,py))
+          s=index(px,py)
+          if(u[5]&4) break
+          const right=index(px+1,py),below=index(px,py+1),corner=index(px+1,py+1)
+          const tx=px-Math.floor(px),ty=py-Math.floor(py)
+          for(let c=0;c<4;c++)
+            out[i+c]=mix(mix(a[s+c],a[right+c],tx),mix(a[below+c],a[corner+c],tx),ty)
+          continue
+        }
         case 0x2d: s = index(x+n*f[0]*(b[i]/127.5-1),y+n*f[0]*(b[i+1]/127.5-1)); break
         case 0x2f: case 0x30: {
           const ax=Math.sin(f[4]*tau)*Math.cos(f[5]*Math.PI),ay=Math.cos(f[4]*tau)*Math.cos(f[5]*Math.PI),az=Math.sin(f[5]*Math.PI)

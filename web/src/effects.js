@@ -5,7 +5,7 @@ import {rig,pose} from './runtime.js'
 
 // Effects are attached to event instances. Reuse each model while the
 // project runs. Evaluate particles at an absolute age for repeatable seeking.
-export function effects(world,level,instance,makeGroups,sync) {
+export function effects(world,level,instance,makeGroups,sync,material) {
   // A soft camera-facing sprite avoids the solid silhouettes of polygon sparks.
   const pixels=new Uint8Array(32*32*4).fill(255)
   for(let y=0;y<32;y++) for(let x=0;x<32;x++) {
@@ -20,6 +20,25 @@ export function effects(world,level,instance,makeGroups,sync) {
   buffer.count=0
   buffer.frustumCulled=false
   world.add(buffer)
+  // PartSystem draws its linked material on each quad.
+  // Vertex tint is used only when selected by the material combiner.
+  const systems=new Map()
+  if(material) for(const [slot,op] of level.systems) {
+    if(!op.links[0]) continue
+    const mat=material(op.links[0])
+    // The containing world reflects Z. Face the camera in Werk space.
+    const plane=buffer.geometry.clone().rotateY(Math.PI)
+    const batch=new T.InstancedMesh(plane,mat,Math.min(8192,op.u[1]))
+    const item=level.items.find(i=>i.system===op)
+    if(item&&op.u[11]&1) {
+      const basis=new T.Matrix4().extractRotation(item.m).transpose()
+      batch.userData.orientation=new T.Quaternion().setFromRotationMatrix(basis)
+    }
+    batch.frustumCulled=false
+    batch.count=0
+    world.add(batch)
+    systems.set(slot,batch)
+  }
   const pool=new Map(),v=new T.Vector3(),speed=new T.Vector3(),m=new T.Matrix4()
   const color=new T.Color(),end=new T.Color()
   const jitter=new T.Vector3(),origin=new T.Vector3(),scale=new T.Vector3(),facing=new T.Quaternion()
@@ -36,10 +55,11 @@ export function effects(world,level,instance,makeGroups,sync) {
       const life=f[3],rate=f[4],burst=u[2]
       if(rate<=0||age<=0) continue
       // Exec_Effect_PartEmitter consumes the burst budget at the emission rate.
-      const total=Math.min(burst||Infinity,Math.floor(age*rate)),max=Math.min(style?.u[1]||512,512)
+      const batch=systems.get(u[0])||buffer
+      const total=Math.min(burst||Infinity,Math.floor(age*rate)),max=Math.min(style?.u[1]||512,batch.instanceMatrix.count)
       const frame=new T.Matrix4().multiplyMatrices(base,item.m)
       origin.setFromMatrixPosition(frame)
-      for(let i=total-1;i>=Math.max(0,total-max)&&buffer.count<4096;i--) {
+      for(let i=total-1;i>=Math.max(0,total-max)&&batch.count<batch.instanceMatrix.count;i--) {
         const t=age-(i+1)/rate
         if(t>=life || life<=0) break
         sample(v,i,id,0,u[1]&1)
@@ -54,12 +74,15 @@ export function effects(world,level,instance,makeGroups,sync) {
         let size=.035
         color.setHex(0xff9c3c)
         if(style) {
-          const mid=style.f[8],x=t/life,j=x<mid?0:1,w=j?(x-mid)/(1-mid):x/mid
+          const mid=(1022*style.f[8]+1)/1024,x=t/life,j=x<mid?0:1,w=j?(x-mid)/(1-mid):x/mid
           size=T.MathUtils.lerp(style.f[5+j],style.f[6+j],w)
-          color.setHex(style.u[2+j]&0xffffff).lerp(end.setHex(style.u[3+j]&0xffffff),w)
+          const space=material?.byteColor?T.LinearSRGBColorSpace:T.SRGBColorSpace
+          color.setHex(style.u[2+j]&0xffffff,space).lerp(end.setHex(style.u[3+j]&0xffffff,space),w)
+          const fade=(1022*style.f[9]+1)/1024
+          color.multiplyScalar(Math.min(1,x/fade,(1-x)/fade))
         }
-        buffer.setColorAt(buffer.count,color)
-        buffer.setMatrixAt(buffer.count++,m.compose(v,facing,scale.setScalar(size)))
+        if(batch===buffer||batch.material.userData.vertexMode===4) batch.setColorAt(batch.count,color)
+        batch.setMatrixAt(batch.count++,m.compose(v,batch.userData.orientation||facing,scale.setScalar(size)))
       }
     }
   }
@@ -103,6 +126,7 @@ export function effects(world,level,instance,makeGroups,sync) {
       batch.count=0
     }
     buffer.count=0
+    for(const batch of systems.values()) batch.count=0
     particles(level.items,identity,game.time)
     for(const node of game.nodes) if(node.visible&&node.item.children)
       particles(node.item.children,node.m,game.time)
@@ -119,6 +143,10 @@ export function effects(world,level,instance,makeGroups,sync) {
         if(event) show(event.items,shot.age*.01,event.duration,shot.position,null,dt)
       }
       for(const event of game.effects) show(event.items,event.age,event.duration,event.position,null,dt)
+    }
+    for(const batch of systems.values()) {
+      batch.instanceMatrix.needsUpdate=true
+      if(batch.instanceColor) batch.instanceColor.needsUpdate=true
     }
     buffer.instanceMatrix.needsUpdate=true
     if(buffer.instanceColor) buffer.instanceColor.needsUpdate=true

@@ -56,17 +56,17 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | 0xc2 | Multiply | Yes | Partial | 10/10 | New and imported | Fixed maximum copy count |
 | 0xc3 | Transform | Yes | Partial | 9/9 | New and imported |  |
 | 0xc4 | Light | Yes | Partial | 10/11 | New and imported |  |
-| 0xc5 | Particles | Yes | Partial | 30/30 | New and imported | Limited particle preview |
+| 0xc5 | Particles | Yes | Partial | 30/30 | New and imported | Seeded line and spline particles |
 | 0xc6 | Camera | Yes | Partial | 9/9 | New and imported |  |
 | 0xc7 | Limb | Yes | Partial | 9/9 | New and imported |  |
-| 0xc8 | Walk | No | Partial | 39/39 | Retain | Monster gait only |
+| 0xc8 | Walk | No | Partial | 39/39 | Retain | Foot placement and body motion, without terrain probes |
 | 0xc9 | Rotate | Yes | Partial | 4/4 | New and imported |  |
 | 0xca | Forward | No | Missing | 1/1 | Retain |  |
 | 0xcb | Sector | Yes | Partial | — | New and imported |  |
 | 0xcd | Portal | Yes | Partial | 8/8 | New and imported |  |
 | 0xce | Physic | Yes | Partial | 9/12 | New and imported | Collision box only |
 | 0xcf | ForceLights | No | Missing | 2/2 | Retain |  |
-| 0xd2 | MatHack | No | Partial | — | Retain | Scene inputs only |
+| 0xd2 | MatHack | No | Partial | — | Retain | Animated texture transforms and material colors |
 | 0x180 | Adjust Pass | No | Missing | 1/1 | Retain |  |
 | 0x181 | Apply Spline | No | Missing | 1/1 | Retain |  |
 | 0x182 | Marker | No | Partial | 1/1 | Retain |  |
@@ -284,7 +284,7 @@ Run `npm run coverage` from `web/` after changing registrations or handlers. The
 | 0xe6 | Color | Yes | Partial | 4/4 | New and imported |  |
 | 0xe7 | Merge | Yes | Partial | 4/4 | New and imported |  |
 | 0xe8 | Mask | Yes | Partial | 1/1 | New and imported |  |
-| 0xe9 | Layer2D | Yes | Partial | 11/11 | New and imported | First material map |
+| 0xe9 | Layer2D | Yes | Partial | 11/11 | New and imported | Layer tint and animated two-map materials |
 | 0xea | Select | Yes | Partial | — | New and imported | Active image branches in input order |
 | 0xeb | Rendertarget | Yes | Partial | — | New and imported | WebGL colour capture |
 | 0xec | HSCB | Yes | Partial | 5/5 | New and imported |  |

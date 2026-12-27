@@ -7,7 +7,7 @@ import {bitmapSize} from './font.js'
 import {formatPrint,printGeometry} from './print.js'
 import {createGame,direction,tick,fire} from './game.js'
 import {chainLine} from './chains.js'
-import {animate} from './animation.js'
+import {animate,srt} from './animation.js'
 import {rig,pose,updateScripts,zoneOrigin} from './runtime.js'
 import {effects} from './effects.js'
 import {compositor,lampGlow} from './post.js'
@@ -82,9 +82,20 @@ function material20(op,stores) {
   return {code:0xd0,u,f,bitmaps,links:op.links,alphaSource:7,specular:op.u[2],intensity:flags&64?2:1}
 }
 
-export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=128,renderViewport) {
+export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=128,renderViewport,byteColor=false) {
   const stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
   const read = bitmapReader(doc,size,report,renderViewport)
+  const readers=new Map([[size,read]])
+  // Dots stores a density per 4096 pixels. Downscaling its source
+  // before evaluation removes most of the individual dots.
+  function colorResolution(source) {
+    if(!byteColor) return size
+    for(let i=0;i<128&&source&&[1,2,3].includes(source.code);i++)
+      source=source.store||source.inputs[0]||stores.get(source.links[0])
+    if(source?.code!==0x28) return size
+    const [w,h]=bitmapSize(source,stores,size)
+    return w===h?w:size
+  }
   const cache = new Map()
   function texture(data,width,repeat,space,flags=2) {
     const map=new T.DataTexture(data,width,width)
@@ -143,18 +154,43 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
     const f=animate(op,context.vars,doc.splines,context.curve)
     const u=new Uint32Array(f.buffer,f.byteOffset,f.length),color=u[28]
     mat.color.setRGB((color>>16&255)/255,(color>>8&255)/255,(color&255)/255)
+    if(mat.userData.detail) setTransforms(mat,op,f)
     mat.opacity=(u[23]&15)===8?(color>>>24)/255:1
     return mat
   }
-  return Object.assign(key=>passes(key)[0],{passes,pages:read.pages,capture,layer})
+  function update(name,context) {
+    const op=stores.get(name)
+    if(!op?.program?.length||op.code!==0xd0) return
+    const f=animate(op,context.vars,doc.splines,context.curve)
+    const color=new Uint32Array(f.buffer,f.byteOffset,f.length)[28]
+    for(const mat of passes(name)) {
+      setTransforms(mat,op,f)
+      if(mat.userData.detail) mat.color.setHex(color&0xffffff,T.LinearSRGBColorSpace)
+    }
+  }
+  function setTransforms(mat,op,f) {
+    const m=srt(f,34).elements
+    for(const [map,word] of [[mat.map,4],[mat.userData.detail,5],[mat.normalMap,56]]) {
+      if(!map||(op.u[word]&0x3000)!==0x2000||word===4&&op.links[1]&&!mat.userData.detail) continue
+      map.matrixAutoUpdate=false
+      map.matrix.set(m[0],m[4],m[12],m[1],m[5],m[13],0,0,1)
+    }
+  }
+  return Object.assign(key=>passes(key)[0],{passes,pages:read.pages,capture,layer,update,byteColor})
   function surface(op,key=op) {
     if(cache.has(key)) return cache.get(key)
     if(op?.code===0xd3) op=material20(op,stores)
-    const tex=op?.code===0xd0&&materialMap(op,stores,read,size)
+    const dynamic=byteColor&&op?.code===0xd0&&op.program?.length&&op.u[9]===16&&op.u[11]===64&&
+      [32,48,64].includes(op.u[12])&&stores.has(op.links[0])&&stores.has(op.links[1])
+    const source=stores.get(op?.links?.[0]),width=colorResolution(source)
+    if(!readers.has(width)) readers.set(width,bitmapReader(doc,width,report,renderViewport))
+    const readColor=readers.get(width)
+    const tex=dynamic?{data:readColor(source),width,repeat:1,flags:op.u[4]}:
+      op?.code===0xd0&&materialMap(op,stores,readColor,width,byteColor&&!op.links[1])
     // The title's letter planes use separate distorted glyphs as cutout masks.
     const letter=tex&&tex.width===size&&op.links[0]?.match(/^[rt]\.kkrieger\.([krieg]2?)(?:back01)?$/)
     const glyph=letter&&stores.get('r.kkrieger.'+letter[1])
-    const werk=legacy&&op?.code===0xd0&&!glyph
+    const werk=(legacy||byteColor)&&op?.code===0xd0&&!glyph
     const flags=op?.u[48]||0
     const multi=!!(flags&0x1e)
     const glow = !tex&&!legacy&&typeof key==='string'&&key.includes('glow')?1.5:0
@@ -174,7 +210,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         mat.alphaTest=.45
         mat.emissiveIntensity=1.25
       }
-      mat.map=texture(tex.data,tex.width,tex.repeat,werk&&multi?T.NoColorSpace:T.SRGBColorSpace,tex.flags)
+      mat.map=texture(tex.data,tex.width,tex.repeat,byteColor||werk&&multi?T.NoColorSpace:T.SRGBColorSpace,tex.flags)
       if(rt) {
         if(!bindings.has(rt)) bindings.set(rt,new Set())
         bindings.get(rt).add(mat)
@@ -188,9 +224,34 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
           depthWrite:!!(base&256),depthFunc:base&512?T.LessEqualDepth:T.AlwaysDepth,
           alphaTest:base&1?129/255:0})
         unlit.userData.renderPass=op.u[49]
+        unlit.userData.vertexMode=op.u[19]>>4&15
         blend(unlit,base>>12&15)
         if(tex.envi) environment(unlit,tex.envi)
         if(rt) bindings.get(rt).add(unlit)
+        // A render target changes after material creation. Sample it at
+        // draw time in the same top-down UV space as the bitmap inputs.
+        if(dynamic||byteColor&&rt&&rt===op.links[0]) {
+          const second=stores.get(op.links[1]),mode=second?op.u[12]>>4&15:0
+          const sign={2:'+',3:'-',4:'*'}[mode]
+          if(sign) {
+            unlit.userData.detail=texture(read(second),size,1,T.NoColorSpace,op.u[5])
+            unlit.userData.combine=mode
+            setTransforms(unlit,op,op.f)
+          }
+          if((op.u[9]>>4&15)===1&&(op.u[11]>>4&15)===4)
+            unlit.color.setHex(op.u[28]&0xffffff,T.LinearSRGBColorSpace)
+          unlit.customProgramCacheKey=()=>'werk-maps-'+!!rt+'-'+mode
+          unlit.onBeforeCompile=shader=>{
+            shader.uniforms.detail={value:unlit.userData.detail}
+            shader.uniforms.detailMatrix={value:unlit.userData.detail?.matrix||new T.Matrix3()}
+            shader.vertexShader='uniform mat3 detailMatrix; varying vec2 detailUV;\n'+shader.vertexShader.replace(
+              '#include <uv_vertex>','#include <uv_vertex>\n detailUV=(detailMatrix*vec3(uv,1.)).xy;')
+            shader.fragmentShader='uniform sampler2D detail; varying vec2 detailUV;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
+              diffuseColor*=texture2D(map,${rt?'vec2(vMapUv.x,1.-vMapUv.y)':'vMapUv'});
+              ${sign?'diffuseColor.rgb=clamp(diffuseColor.rgb'+sign+'texture2D(detail,detailUV).rgb,0.,1.);':''}
+            `)
+          }
+        }
         cache.set(key,unlit)
         return unlit
       }
@@ -241,7 +302,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
       }
       if(glow||glyph) mat.emissiveMap=mat.map
     }
-    if(!legacy && tex && !glyph) {
+    if(!legacy && !byteColor && tex && !glyph) {
       if(flags&2) {
         mat.color.setHex(op.u[52]&0xffffff).multiplyScalar(op.intensity||1)
         mat.emissive.setHex(op.u[53]&0xffffff)
@@ -258,7 +319,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
     }
     if(werk) {
       const lit=!!(flags&2)&&!(flags&0x8000)
-      legacyMaterial(mat,colorBytes(op.u[53]),lit,colorBytes(op.u[52]),true,shadows?.uniforms,lamps?.positions)
+      legacyMaterial(mat,colorBytes(op.u[53]),lit,colorBytes(op.u[52]),true,shadows?.uniforms,lamps?.positions,byteColor,!byteColor||!!(flags&8))
     }
     cache.set(key,mat)
     return mat
@@ -502,7 +563,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     })
   }
   let freeCamera=false,playing=false, clock=0, paused=false, last=0, dirty=true, bitmap=false
-  let sequence,intro,stages=new Map()
+  let sequence,intro,previousFrame=-1,stages=new Map()
   function clearShot() {
     if(intro?.scene) disposeScene(intro.scene)
   }
@@ -518,6 +579,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       if(obj.material) {
         assets.add(obj.material)
         if(obj.material.map) assets.add(obj.material.map)
+        if(obj.material.userData.detail) assets.add(obj.material.userData.detail)
         if(obj.material.specularMap) assets.add(obj.material.specularMap)
         if(obj.material.alphaMap) assets.add(obj.material.alphaMap)
         if(obj.material.normalMap) assets.add(obj.material.normalMap)
@@ -535,6 +597,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
   function clear() {
     for(const stage of stages.values()) {dropStage(stage);disposeScene(stage.scene)}
     stages.clear()
+    previousFrame=-1
     endIntro()
     if (!scene) return
     post?.dispose()
@@ -563,7 +626,9 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     shadows=gl&&legacy?shadowRenderer(renderer):null
     lamps=gl&&legacy?lampPositions(level.items,doc.names):null
     const renderViewport=gl?(op,n)=>renderBitmap(doc,op,n):undefined
-    material=surfaces(doc,result.skipped,legacy,shadows,lamps,128,renderViewport)
+    // The pre-Material 2.0 demo pipeline composites in byte RGB.
+    const byteColor=!!(gl&&level.sequence&&doc.version<=13&&!doc.custom)
+    material=surfaces(doc,result.skipped,legacy,shadows,lamps,byteColor?256:128,renderViewport,byteColor)
     post=gl&&(level.sequence||level.post||vp?compositor(renderer,level,material):legacy?lampGlow(renderer):null)
     introMaterial=sequence&&surfaces(doc,result.skipped)
     templates=new WeakMap()
@@ -578,7 +643,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
         op=op.store||op.inputs[0]||stores.get(op.links[0])
       if(!op||![0xd0,0xd3].includes(op.code)) {result.skipped.add('Print material '+name);return}
       const size=Math.max(...bitmapSize(stores.get(op.links[0]),stores,128))
-      if(!fontSurfaces.has(size)) fontSurfaces.set(size,surfaces(doc,result.skipped,false,null,null,size))
+      if(!fontSurfaces.has(size)) fontSurfaces.set(size,surfaces(doc,result.skipped,false,null,null,size,undefined,byteColor))
       const surface=fontSurfaces.get(size)
       return {material:surface(name),pages:surface.pages}
     }
@@ -820,10 +885,10 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       inspect(node.item.children||[],node)
     }
     const ambient=new T.AmbientLight()
-    const pool=Array.from({length:Math.min(lamps.length,software?3:8)},()=>new T.PointLight())
+    const pool=Array.from({length:Math.min(lamps.length,material.byteColor?12:software?3:8)},()=>new T.PointLight())
     scene.add(ambient,...pool)
     const particles=level.systems.size||[...level.used].some(op=>op.code===0x63)
-      ?effects(world,level,instance,makeGroups,sync):null
+      ?effects(world,level,instance,makeGroups,sync,material):null
     return {scene,nodes,groups,ambient,lamps,pool,moving,particles,eye:new T.PerspectiveCamera()}
   }
   function updateStage(stage,shot,node,state,dt,aspect,first) {
@@ -854,6 +919,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       }
     }
     for(const n of nodes) if(n.visible) {
+      if(n.item.materialLink) material.update(n.item.materialLink,n)
       if(n.ambient!==undefined) {ambient.color.add(new T.Color(n.ambient&0xffffff));lit=true}
       if(n.filter) stage.filters.push(n.filter)
     }
@@ -874,7 +940,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       if(!source) {light.intensity=0;return}
       const {p,pos}=source
       light.position.copy(pos)
-      light.color.setHex(p.light)
+      light.color.setHex(p.light,material.byteColor?T.LinearSRGBColorSpace:T.SRGBColorSpace)
       light.intensity=p.power*Math.PI
       light.distance=p.range
       light.decay=0
@@ -917,25 +983,27 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     }
   }
   function drawSequence(dt) {
-    const program=level.sequence.frame(clock)
+    const program=level.sequence.frame(clock,gl?previousFrame:clock)
     const next=new Map()
     let triangles=0,first=true
     for(const node of program.instances) {
       const shot=node.scene,key=node.op.id+'@'+level.timeline.indexOf(node.event)
       const stage=node.stage=stages.get(key)||buildStage(shot)
       next.set(key,stage)
-      updateStage(stage,shot,node,game,dt,camera.aspect,first)
+      const replay=node.time!==clock
+      updateStage(stage,shot,node,replay?{...game,time:node.time}:game,dt,camera.aspect,first&&!replay)
       const {scene,eye,frame}=stage
       if(!gl) {
         renderer.render(scene,eye,frame,!first)
         triangles+=renderer.info.render.triangles
       }
-      first=false
+      if(!replay) first=false
     }
     for(const [key,stage] of stages) if(!next.has(key)) dropStage(stage)
     stages=next
     if(gl) triangles=post.draw(null,null,clock,null,program)
     else if(first) {scene.background.setHex(0);renderer.render(scene,camera)}
+    previousFrame=clock
     onFrame({game,playing:false,clock,triangles,cpu:!gl,freeCamera})
   }
   function draw(time) {

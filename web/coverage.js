@@ -22,12 +22,12 @@ const notes={
   16:'Inventory, weapons, spawn and selected movement settings',18:'Eight links per event type',
   22:'Holds time outside the interval',0x25:'Passes bitmap through',0x3a:'Embedded uncompressed BMP or JPEG',0x3f:'Static Viewport in WebGL materials',
   0x41:'512 × 512 PNG download',0x31:'Supersampled system fonts and embedded glyphs',0x61:'Material and font page, formatted game values',0x8d:'Clips triangles and caps separate loops',
-  0xb5:'Shared triangle representation',0xc2:'Fixed maximum copy count',0xc5:'Limited particle preview',
-  0xc8:'Monster gait only',0xce:'Collision box only',0xe9:'First material map',0xed:'Four-phase filter from geneffectipp.cpp',
+  0xb5:'Shared triangle representation',0xc2:'Fixed maximum copy count',0xc5:'Seeded line and spline particles',
+  0xc8:'Foot placement and body motion, without terrain probes',0xce:'Collision box only',0xe9:'Layer tint and animated two-map materials',0xed:'Four-phase filter from geneffectipp.cpp',
   0x18:'Camera paths and bone trains',0x19:'Camera shake, approximate noise',0x1a:'Pipe sections',
   0x26:'WebGL colour texture',0x6b:'Marker endpoints and Verlet simulation',0x73:'Spline-key impulses',
   0x74:'Separable glare on WebGL',0x75:'WebGL colour and brightness ranges',0xac:'Triangle face normals',
-  0xd2:'Scene inputs only',0xea:'Active image branches in input order',0xeb:'WebGL colour capture',
+  0xd2:'Animated texture transforms and material colors',0xea:'Active image branches in input order',0xeb:'WebGL colour capture',
   0xf0:'Event-scoped cameras and multiple viewports',0x12c:'Straight sections and elbows',
   0x133:'Browser font contours',0x134:'Triangle fragments with kinetic splines'
 }

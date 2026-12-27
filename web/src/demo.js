@@ -1,6 +1,6 @@
 // Exec_Misc_Demo, Exec_Misc_Event and Exec_IPP_Select. Resolve image inputs
 // before building geometry. Only active event instances own a viewport.
-import {eventVars} from './animation.js'
+import {eventVars,animate} from './animation.js'
 
 export function demoSequence(doc,root,stores,used,makeScene) {
   const scheduled=new Map(),visited=new Set()
@@ -24,10 +24,26 @@ export function demoSequence(doc,root,stores,used,makeScene) {
   // schedule. Keep its existing layer representation for HUD previews.
   if(!select&&!(processing&&views>1)&&!(timed&&(views||processing))) return
   for(const op of visited) used.add(op)
+  // Some events consist solely of captures for a longer, enclosing
+  // event. Recover them on a seek without compiling unrelated shots.
+  const captureCache=new Map()
+  function captureOnly(op) {
+    if(!op) return false
+    if(captureCache.has(op)) return captureCache.get(op)
+    captureCache.set(op,false)
+    const result=op.code===0xeb||op.code===1&&captureOnly(resolve(op))||
+      (op.code===2||op.code===3)&&captureOnly(op.inputs[0])||
+      op.code===0xea&&op.inputs.length>0&&op.inputs.every(captureOnly)
+    captureCache.set(op,result)
+    return result
+  }
+  const captures=new Set([...scheduled.keys()].filter(o=>captureOnly(o.inputs[0])))
   let scenes=new Map()
   const duration=doc.timeline.reduce((n,e)=>e.disabled?n:Math.max(n,e.stop),0)*60/(doc.bpm||60)
-  function frame(seconds) {
-    const beat=seconds*(doc.bpm||60)/60
+  function frame(seconds,previous=seconds) {
+    // Multiply before dividing so exact beat boundaries stay on the
+    // correct side of the half-open event interval.
+    const bpm=doc.bpm||60,beat=seconds*bpm/60
     const vars=[Array(4).fill(beat)]
     vars[4]=[1,1,1,0]
     const outputs=[],instances=[],next=new Map(),path=new Set()
@@ -44,11 +60,27 @@ export function demoSequence(doc,root,stores,used,makeScene) {
     }
     function execute(op,context) {
       const {code,inputs}=op
+      // KOp runs the animation program before its inputs. Variable
+      // assignments on a Nop, for example, apply to the entire subtree.
+      if(op.program?.some(a=>a.byte>=128&&a.byte<144)) {
+        const vars=context.vars.slice()
+        animate(op,vars,doc.splines,context.curve)
+        context={...context,vars,cache:new Map()}
+      }
       if(code===1) return walk(resolve(op),context)
       if(code===2||code===3) return walk(inputs[0],context)
       if(scheduled.has(op)) {
         const events=scheduled.get(op)
         const active=events.filter(e=>e.start<=beat&&beat<e.stop)
+        if(!active.length&&context.event&&captures.has(op)) {
+          const missed=events.filter(e=>e.start>=context.event.start&&e.stop<=beat&&e.start>previous*bpm/60)
+            .sort((a,b)=>b.stop-a.stop)[0]
+          if(missed) {
+            const tick=missed.stop-.00001
+            const vars=eventVars(missed,tick,context.vars)
+            return walk(inputs[0],{vars,curve:missed.curve,event:missed,time:tick*60/bpm,cache:new Map()})
+          }
+        }
         if(!active.length&&code===22) {
           const vars=context.vars.slice()
           vars[0]=Array(4).fill(+events.some(e=>e.stop<=beat))
@@ -70,7 +102,7 @@ export function demoSequence(doc,root,stores,used,makeScene) {
         }
         return null
       }
-      const node={op,vars:context.vars,curve:context.curve,event:context.event}
+      const node={op,time:context.time??seconds,vars:context.vars,curve:context.curve,event:context.event}
       if(code===0xf0) {
         const scene=next.get(op)||scenes.get(op)||makeScene(op)
         next.set(op,scene)

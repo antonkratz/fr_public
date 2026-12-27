@@ -2,7 +2,8 @@
 // scene can have independent switch timers, transforms and collection state.
 import {Matrix4,Vector3,Quaternion} from 'three'
 import {animate,srt,delay,eventVars,spline} from './animation.js'
-import {hash} from './bitmap.js'
+import {werkRandom} from './bitmap.js'
+import {poseWalker} from './walk.js'
 
 const V=Vector3,M=Matrix4
 
@@ -24,6 +25,7 @@ function limb(m,f,index) {
   const foot=new V().fromArray(f)
   const dir=new V().fromArray(f,3)
   if(new Uint32Array(f.buffer,f.byteOffset)[8]&2) foot.applyMatrix4(m)
+  else dir.transformDirection(m)
   const axis=hip.clone().sub(foot)
   const length=Math.max(.0001,axis.length()),a=f[6],b=f[7]
   axis.normalize()
@@ -54,6 +56,29 @@ function walk(enemy,scene) {
   return vars
 }
 
+// Exec_Scene_Particles uses sSetRndSeed and a fixed sequence per operator.
+// The random point's W is a phase on the line or spline, not a distance.
+const particleSeeds=new WeakMap()
+function particleSeed(op,index) {
+  if(!particleSeeds.has(op)) {
+    const [mode,count,seed]=op.u
+    const draw=werkRandom(seed)
+    const random=()=>(draw()&0x3fffffff)/0x40000000
+    function point(sphere) {
+      const v=new V()
+      do {v.set(random()*2-1,random()*2-1,random()*2-1)} while(sphere&&v.lengthSq()>1)
+      return v
+    }
+    particleSeeds.set(op,Array.from({length:Math.min(count,4096)},(_,i)=>{
+      const pos=point((mode&12)===8)
+      if((mode&12)===4) pos.normalize()
+      const phase=mode&32?i/count:random(),speed=point(true),forward=random()
+      const rot=mode&16?Array.from({length:6},random):null
+      return {pos:pos.toArray(),phase,speed:speed.toArray(),forward,rot}
+    }))
+  }
+  return particleSeeds.get(op)[index]
+}
 export function rig(items) {
   const nodes=[]
   function add(items,parent) {
@@ -175,16 +200,27 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null,curve) {
         node.range=f[10]
         break
       case 0xc5: {
-        const a=[1,1,1,0,0,0,0,0,0],r=k=>hash(item.index,k,u[2])*2-1
+        const {pos,phase,speed,forward,rot}=particleSeed(op,item.index)
+        const a=[1,1,1,0,0,0,0,0,0],mode=u[0],start=f[23]||0
+        let anim=mode&128?f[12]:f[12]%1
+        if(anim<0) anim++
+        let t=anim+(mode&32?phase:phase*(1-start)+start)+(f[22]||0)*forward*anim
+        if(t<1&&(mode&64)) {node.visible=false;break}
+        t-=Math.floor(t)
+        const pulse=f[29]?1+Math.sin((anim*f[27]+t*f[28])*Math.PI*2)*f[29]:1
+        const path=mode&1&&scene.splines?.get(op.curves?.[0])
+        const line=path?spline(path,t):null
         for(let k=0;k<3;k++) {
-          a[3+k]=r(k)*f[6+k]+game.time*f[9+k]*f[12]
-          a[6+k]=r(k+3)*f[3+k]+item.index*f[13+k]
+          if(rot) a[3+k]=(t*f[9+k]+rot[k]*f[6+k]+rot[3+k]*t*(f[24+k]||0))/(Math.PI*2)
+          const offset=pos[k]*f[3+k]*.5+speed[k]*t*(f[16]||0)+t*t*(f[19+k]||0)
+          a[6+k]=offset*pulse+(line?line[k]:t*f[13+k])
         }
         v[3]=Array(4).fill(item.index)
-        v[11]=Array(4).fill(item.index/Math.max(1,u[1]-1))
+        v[11]=Array(4).fill(t)
         m.multiply(srt(a))
         break
       }
+      case 0xc8: if(!enemy) poseWalker(node,scene,game,f,u);break
       case 0xc7: limb(m,f,item.index);break
       case 0xc9: {
         const dir=new V().fromArray(f).normalize()

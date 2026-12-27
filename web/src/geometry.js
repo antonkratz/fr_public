@@ -19,6 +19,39 @@ const part = (data,m=new M()) => ({...data,m})
 const transform = (items,m) => items.map(item=>part(item,m.clone().multiply(item.m)))
 const point = item => new V().setFromMatrixPosition(item.m)
 
+// Mesh_Torus sweeps GenMesh::Ring around Y. Its U coordinate runs
+// around the tube, V along the arc. An open arc retains both end faces.
+function torus(u,f) {
+  const tx=Math.max(3,Math.min(256,u[0])),ty=Math.max(3,Math.min(256,u[1]))
+  const phase=f[4]??.5,arc=f[5]??1,closed=arc===1
+  const ri=u[6]&1?(f[2]-f[3])/2:f[3],ro=u[6]&1?f[2]-ri:f[2]
+  const p=[],uv=[],idx=[],stride=tx+1
+  const geo=new T.BufferGeometry()
+  for(let y=0;y<=ty;y++) for(let x=0;x<=tx;x++) {
+    const angle=tau*arc*x/tx,b=tau*(y+phase)/ty
+    const r=ro-ri*Math.sin(b)
+    p.push(-r*Math.cos(angle),ri*((u[6]&2?1:0)-Math.cos(b)),r*Math.sin(angle))
+    uv.push(y/ty,x/tx)
+    const a=y*stride+x
+    if(x<tx&&y<ty) idx.push(a,a+stride,a+1,a+stride,a+stride+1,a+1)
+  }
+  if(!closed) for(const end of [0,tx]) {
+    const start=p.length/3
+    for(let i=0;i<ty;i++) {
+      const j=i*stride+end
+      p.push(...p.slice(3*j,3*j+3))
+      uv.push(i/ty,end/tx)
+      if(i>1) idx.push(start,start+i-(end?1:0),start+i-(end?0:1))
+    }
+  }
+  geo.setAttribute('position',new T.Float32BufferAttribute(p,3))
+  geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  geo.setIndex(idx)
+  geo.computeVertexNormals()
+  geo.userData.ring={tx,ty,closed}
+  return geo
+}
+
 export function bounds(items) {
   const b = new T.Box3()
   for (const {geo,m} of items) if (geo) {
@@ -191,7 +224,7 @@ export function compile(doc,root,shot=false) {
   let work = 0, vertexWork = 0, particleBudget=8192
   function visit(op,trackEdges=false) {
     if (!op) return []
-    if(op.code===0x8a||op.code===0x8b||[0x94,0xa1,0xa2,0xa9,0xaa,0xac].includes(op.code)||op.code===0x8c||op.code===0x12a) trackEdges=true
+    if(op.code===0x87||op.code===0x8a||op.code===0x8b||[0x94,0xa1,0xa2,0xa5,0xa9,0xaa,0xac].includes(op.code)||op.code===0x8c||op.code===0x12a) trackEdges=true
     const results=trackEdges?edgeCache:cache
     if (results.has(op)) return results.get(op)
     if (active.has(op) || active.size>512) throw Error('Invalid link chain at #'+op.id)
@@ -221,9 +254,10 @@ export function compile(doc,root,shot=false) {
         if(doc.custom && doc.ops[op.id]===op) return first()
         if (!stores.has(links[0])) skipped.add('Load '+links[0])
         return visit(stores.get(links[0]),trackEdges)
-      case 2: case 3: return first()
+      case 2: case 3:
+        return op.program?.some(a=>a.byte>=128&&a.byte<144)?[part({control:op,children:first()})]:first()
       case 0xd0: case 0xd1: case 0xd3: return []
-      case 0xd2: return all()
+      case 0xd2: return [part({control:op,materialLink:links[0]})]
       case 0xac: return first().map(i=>smoothAngle(i,f[0]))
       case 0x12c: {
         let input=inputs[0]
@@ -330,6 +364,7 @@ export function compile(doc,root,shot=false) {
           const j=geo.index.getX(i*3)
           faces[i]=n.getX(j)?(n.getX(j)>0?2:1):n.getY(j)?(n.getY(j)>0?8:4):(n.getZ(j)>0?32:16)
         }
+        geo.userData.smooth=!(u[3]&1)
         if (u[3]&4) geo.translate(0,.5,0)
         const out = primitive(geo)
         Object.assign(out[0],{vertices,faces})
@@ -351,9 +386,43 @@ export function compile(doc,root,shot=false) {
         Object.assign(out[0],{vertices,faces})
         return out
       }
-      case 0x83: return primitive(new T.TorusGeometry(f[2],f[3],segments(u[1]),segments(u[0])))
+      case 0x83: return primitive(torus(u,f))
       case 0x84: return primitive(new T.SphereGeometry(.5,segments(u[0]),segments(u[1])))
-      case 0x9d: return primitive(new T.PlaneGeometry(1,1,segments(u[1]),segments(u[2])).rotateX(-Math.PI/2))
+      case 0x9d: {
+        const w=segments(u[1]),h=segments(u[2])
+        const geo=new T.PlaneGeometry(1,1,w,h).rotateX(-Math.PI/2)
+        if(doc.ops[op.id]?.code===0x101) return primitive(geo)
+        // Mesh_Grid keeps the lower face and optionally the upper face.
+        // They have independent normals, mirrored U and distinct face masks.
+        const both=u[0]&1,n=geo.attributes.position.count
+        const idx=geo.index.array,out=[],faces=[]
+        for(const attr of Object.values(geo.attributes)) {
+          const a=attr.array
+          if(both) {
+            attr.array=new Float32Array(a.length*2)
+            attr.array.set(a)
+            attr.array.set(a,a.length)
+            attr.count*=2
+          }
+        }
+        for(let i=0;i<n;i++) {
+          geo.attributes.normal.setXYZ(i,0,-1,0)
+          geo.attributes.uv.setX(i,1-geo.attributes.uv.getX(i))
+        }
+        for(let side=0;side<=both;side++) for(let i=0;i<idx.length;i+=6) {
+          const [a,b,d,,c]=idx.subarray(i,i+6)
+          if(side) out.push(a+n,b+n,d+n,b+n,c+n,d+n)
+          else out.push(a,d,b,d,c,b)
+          const x=i/6%w,y=Math.floor(i/6/w)
+          const row=y===0||y===h-1,col=x===0||x===w-1
+          const mask=(side?2:1)|(row?4:8)|(col?16:32)|(col&&row?64:128)
+          faces.push(mask,mask)
+        }
+        geo.setIndex(out)
+        const result=primitive(geo)
+        result[0].faces=new Uint8Array(faces)
+        return result
+      }
       case 0xc0: case 0xc3:
         return op.animations?[part({control:op,children:all()})]:transform(all(),srt(f))
       case 0xc7: return inputs.map((input,index)=>part({control:op,index,children:visit(input)}))

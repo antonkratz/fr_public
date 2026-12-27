@@ -36,6 +36,16 @@ export function primitiveEdges(geo) {
     }
     start=3*w
     end-=3*w
+  } else if(geo.userData.ring) {
+    const {tx,ty,closed}=geo.userData.ring
+    for(let y=0;y<=ty;y++) for(let x=0;x<=tx;x++)
+      points[y*(tx+1)+x]=(y%ty)*(tx+1)+(closed?x%tx:x)
+    end=6*tx*ty
+    if(!closed) for(let i=0;i<ty;i++) {
+      const base=(tx+1)*(ty+1)+i
+      points[base]=i*(tx+1)
+      points[base+ty]=i*(tx+1)+tx
+    }
   } else if(geo.type==='TorusGeometry') {
     const w=p.tubularSegments,h=p.radialSegments
     for(let y=0;y<=h;y++) for(let x=0;x<=w;x++) points[y*(w+1)+x]=(y%h)*(w+1)+x%w
@@ -60,7 +70,8 @@ export function primitiveEdges(geo) {
       Math.abs(attr.getY(x)-attr.getY(y))>1e-5||
       (attr.itemSize>2&&Math.abs(attr.getZ(x)-attr.getZ(y))>1e-5)
     let flags=edges.get(key)||0
-    if(differs(n,a,b)||differs(n,c,d)) flags|=normal|tangent
+    if(geo.type==='BoxGeometry'&&geo.userData.smooth) flags|=uv0
+    else if(differs(n,a,b)||differs(n,c,d)) flags|=normal|tangent
     if(differs(uv,a,b)||differs(uv,c,d)) flags|=uv0
     if(flags) edges.set(key,flags)
   })
@@ -119,14 +130,88 @@ export function selectFaces(item,hit,random) {
   return faces
 }
 
-// After Triangulate, selected quad diagonals are ordinary selectable edges.
-export function triangulate(item,[mask,threshold]) {
+// GenMesh::Triangulate type 0 inserts the mean of the face corners.
+// Subsequent selections can move that vertex independently of the rim.
+export function triangulate(item,[mask,threshold,type]) {
   if(threshold>4) return item
-  const edges=new Map(item.seams.edges)
-  forEdges(item.geo.index.array,item.seams,(key,i)=>{
-    if((edges.get(key)&diagonal)&&(!mask||(item.faces?.[Math.floor(i/3)]&mask))) edges.delete(key)
+  const {geo,seams}=item,idx=geo.index.array
+  const edges=new Map(seams.edges),fans=new Map()
+  forEdges(idx,seams,(key,i,j)=>{
+    if(j<0||!(edges.get(key)&diagonal)||(mask&&!(item.faces?.[Math.floor(i/3)]&mask))) return
+    edges.delete(key)
+    if(!type) {
+      const rim=[idx[i],idx[prev(j)],idx[j],idx[prev(i)]]
+      fans.set(Math.floor(i/3),rim)
+      fans.set(Math.floor(j/3),null)
+    }
   })
-  return {...item,seams:{...item.seams,edges}}
+  if(!fans.size) return {...item,seams:{...seams,edges}}
+  const count=geo.attributes.position.count,points=new Uint32Array(count+fans.size/2)
+  points.set(seams.points)
+  const result=new T.BufferGeometry(),indices=[],faces=[],vertices=new Uint8Array(points.length)
+  if(item.vertices) vertices.set(item.vertices)
+  for(const [name,attr] of Object.entries(geo.attributes)) {
+    const data=new attr.array.constructor(points.length*attr.itemSize)
+    data.set(attr.array)
+    result.setAttribute(name,new T.BufferAttribute(data,attr.itemSize,attr.normalized))
+  }
+  let center=count
+  for(let i=0;i<idx.length/3;i++) {
+    const rim=fans.get(i),flags=item.faces?.[i]||0
+    if(rim===null) continue
+    if(!rim) {
+      indices.push(idx[3*i],idx[3*i+1],idx[3*i+2])
+      faces.push(flags)
+      continue
+    }
+    points[center]=center
+    for(const {array,itemSize:n} of Object.values(result.attributes))
+      for(let c=0;c<n;c++) for(const v of rim) array[center*n+c]+=array[v*n+c]*.25
+    for(let j=0;j<4;j++) {
+      indices.push(rim[j],rim[(j+1)%4],center)
+      faces.push(flags)
+    }
+    center++
+  }
+  result.setIndex(indices)
+  return {...item,geo:result,vertices,faces:Uint8Array.from(faces),seams:{...seams,edges,points}}
+}
+
+// GenMesh::CubicProjection selects whole faces by their dominant axis
+// and splits the UV channel where neighboring projections disagree.
+export function cubicProjection(item,mat,mask,real) {
+  const {geo,seams}=item,idx=geo.index.array,p=geo.attributes.position
+  const axes=new Int8Array(idx.length/3)
+  const a=new T.Vector3(),b=a.clone(),c=a.clone(),n=a.clone()
+  for(let i=0;i<idx.length;i+=3) {
+    if(mask&&!(item.faces?.[i/3]&mask)) continue
+    T.Triangle.getNormal(a.fromBufferAttribute(p,idx[i]),b.fromBufferAttribute(p,idx[i+1]),
+      c.fromBufferAttribute(p,idx[i+2]),n)
+    let axis=Math.abs(n.y)>Math.abs(n.x)?2:1
+    if(Math.abs(n.z)>Math.abs(n.getComponent(axis-1))) axis=3
+    axes[i/3]=n.getComponent(axis-1)>0?axis:-axis
+  }
+  const edges=new Map(seams.edges)
+  forEdges(idx,seams,(key,i,j)=>{
+    if(j>=0&&(edges.get(key)&diagonal)) axes[Math.floor(j/3)]=axes[Math.floor(i/3)]
+  })
+  forEdges(idx,seams,(key,i,j)=>{
+    if(j>=0&&axes[Math.floor(i/3)]!==axes[Math.floor(j/3)]) edges.set(key,(edges.get(key)||0)|uv0)
+  })
+  item=split({...item,seams:{...seams,edges}})
+  const {position,uv}=item.geo.attributes
+  item.geo.index.array.forEach((v,i)=>{
+    const axis=axes[Math.floor(i/3)]
+    if(!axis) return
+    const sign=real?Math.sign(axis):1
+    const {x,y,z}=a.fromBufferAttribute(position,v).applyMatrix4(mat)
+    if(Math.abs(axis)===1) a.set(z*sign,-y,0)
+    else if(Math.abs(axis)===2) a.set(x,-z*sign,0)
+    else a.set(-x*sign,-y,0)
+    uv.setXY(v,a.x,a.y)
+  })
+  if(item.geo.attributes.tangent) tangents(item.geo,item.seams)
+  return item
 }
 
 export function smoothAngle(item,angle) {

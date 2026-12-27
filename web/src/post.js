@@ -46,15 +46,18 @@ export function lampGlow(renderer) {
 // One input texture per connected IPP branch. Keep render targets between
 // frames and release them when the editor switches to another graph.
 export function compositor(renderer,level,material) {
+  const identity=new T.Matrix3()
   const saved=new Map(),targets=[],quad=new T.PlaneGeometry(2,2),camera=new T.Camera()
   const mat=new T.ShaderMaterial({
     depthTest:false,depthWrite:false,toneMapped:!!level.post,
-    uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','dark','light','offset','bias','center','radius','amount','steps','rect','uvRect'].map(k=>[k,{value:null}])),
+    uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','dark','light','offset','bias','center','radius','amount','steps','rect','uvRect','firstUV','secondUV','detailMode'].map(k=>[k,{value:k==='firstUV'||k==='secondUV'?identity:null}])),
     vertexShader:'varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader:`
       uniform sampler2D a,b,c;
       uniform vec2 pixel,center;
       uniform vec4 rect,uvRect;
+      uniform mat3 firstUV,secondUV;
+      uniform int detailMode;
       uniform vec3 tint,gain,dark,light,offset,bias;
       uniform int kind,mode,steps;
       uniform float radius,amount;
@@ -66,7 +69,7 @@ export function compositor(renderer,level,material) {
         if(mode==3) return y-x;
         if(mode==4) return x*y;
         if(mode==5) return 2.*x*y;
-        if(mode==7) return vec3(dot(x*2.-1.,y*2.-1.));
+        if(mode==7) return vec3(dot(x,y));
         return mix(x,y,amount);
       }
       void main() {
@@ -89,11 +92,18 @@ export function compositor(renderer,level,material) {
           y=base+bloom-amount*base*bloom;
         }
         if(kind==-1) y=vec3(x.r,texture2D(b,v).gb);
-        if(kind==227 || kind==229) {
+        if(kind==227) {
+          vec2 d=pixel*vec2(radius,radius*.5);
+          vec2 p=mode==0?d:vec2(d.x,0.);
+          vec2 q=mode==0?vec2(-d.x,d.y):vec2(0.,d.y);
+          y=(texture2D(a,v+p).rgb+texture2D(a,v-p).rgb+
+             texture2D(a,v+q).rgb+texture2D(a,v-q).rgb)*amount;
+        }
+        if(kind==229) {
           vec3 blur=vec3(0.);
           for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++)
             blur+=texture2D(a,v+vec2(float(i),float(j))*radius*pixel).rgb/9.;
-          y=kind==227?blur*amount:x+(x-blur)*gain;
+          y=x+(x-blur)*gain;
         }
         if(kind==228) {
           y=vec3(0.);
@@ -105,14 +115,22 @@ export function compositor(renderer,level,material) {
           y*=amount/float(steps);
         }
         if(kind==230) y=combine(x,tint)*gain;
-        if(kind==231) y=combine(x,texture2D(b,v).rgb)*gain;
+        if(kind==231) {
+          vec4 other=texture2D(b,v);
+          y=(mode==8?mix(x,other.rgb,other.a):combine(x,other.rgb))*gain;
+        }
         if(kind==232) y=mix(texture2D(b,v).rgb,texture2D(c,v).rgb,x);
         if(kind==233) {
           if(mode>=16) y=vec3(0.);
           vec2 q=(vec2(v.x,1.-v.y)-rect.xy)/rect.zw;
           if(all(greaterThanEqual(q,vec2(0.))) && all(lessThanEqual(q,vec2(1.)))) {
-            vec4 layer=texture2D(b,uvRect.xy+q*uvRect.zw);
+            vec3 uv=vec3(uvRect.xy+q*uvRect.zw,1.);
+            vec4 layer=texture2D(b,(firstUV*uv).xy);
             vec3 s=layer.rgb*tint;
+            if(detailMode!=0) {
+              vec3 detail=texture2D(c,(secondUV*uv).xy).rgb;
+              s=clamp(detailMode==4?s*detail:detailMode==3?s-detail:s+detail,0.,1.);
+            }
             int blend=mode&15;
             if(blend==0) y=s;
             if(blend==1) y=mix(y,s,layer.a*amount);
@@ -151,7 +169,7 @@ export function compositor(renderer,level,material) {
         }
         gl_FragColor=vec4(y,1.);
         #include <tonemapping_fragment>
-        #include <colorspace_fragment>
+        ${material.byteColor?'':'#include <colorspace_fragment>'}
       }`
   })
   const mesh=new T.Mesh(quad,mat)
@@ -172,7 +190,7 @@ export function compositor(renderer,level,material) {
     let count=0
     function target(scale=1,dimensions,viewport=false) {
       if(count>=32) throw Error('Too many simultaneous image passes')
-      const t=targets[count]??=new T.WebGLRenderTarget(1,1,{type:renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType})
+      const t=targets[count]??=new T.WebGLRenderTarget(1,1,{type:!material.byteColor&&renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType})
       count++
       if(dimensions) t.setSize(...dimensions)
       else t.setSize(Math.max(1,Math.floor(size.x*scale)),Math.max(1,Math.floor(size.y*scale)))
@@ -214,7 +232,7 @@ export function compositor(renderer,level,material) {
           renderer.clear()
           renderer.setScissorTest(true)
         }
-        renderer.setClearColor(bg,1)
+        renderer.setClearColor(material.byteColor?bg.clone().convertLinearToSRGB():bg,1)
         if(flags&3||sign) renderer.clear(!!(flags&1)||!!sign,!!(flags&2)||!!sign,false)
         renderer.render(scene,eye)
         triangles+=renderer.info.render.triangles
@@ -293,14 +311,38 @@ export function compositor(renderer,level,material) {
       }
       const f=animate(op,node.vars||[Array(4).fill(time*(level.bpm||60)/60)],level.splines,node.curve),u=new Uint32Array(f.buffer,f.byteOffset,f.length)
       const a=inputs[0]||src
-      const output=node===level.post?null:target([1,.5,.25][u[0]]||1)
+      // GenOverlayManager::BlurOp halves the kernel until it reaches
+      // half a pixel, then doubles it on each successive Blend4x pass.
+      const dimensions=u[0]===5?[a.width,a.height]:sizes[u[0]]
+      if(code===0xe3) {
+        let radius=f[1],passes=0,input=a
+        do {radius*=.5;passes++} while(passes<Math.min(12,u[4])&&radius>.5)
+        const uniforms=mat.uniforms
+        uniforms.kind.value=code
+        uniforms.mode.value=u[3]&1
+        uniforms.b.value=uniforms.c.value=a.texture
+        while(passes--) {
+          const output=!passes&&node===level.post?null:target(1,dimensions)
+          uniforms.a.value=input.texture
+          uniforms.pixel.value.set(1/input.width,1/input.height)
+          uniforms.radius.value=radius
+          uniforms.amount.value=passes&&!(u[3]&2)?64/255:Math.max(0,Math.min(255,Math.trunc(f[2]*64)))/255
+          renderer.setRenderTarget(output)
+          renderer.render(mesh,camera)
+          input=output
+          radius*=2
+        }
+        cache.set(node,input)
+        return input
+      }
+      const output=node===level.post?null:target(1,dimensions)
       const params={
         a:a.texture,b:(inputs[1]||src).texture,c:(inputs[2]||src).texture,
         rect:new T.Vector4(),uvRect:new T.Vector4(),
         kind:code,mode:u[code===230?2:1],pixel:new T.Vector2(1/a.width,1/a.height),
         center:new T.Vector2(f[4]||0,f[5]||0),steps:Math.min(32,2**u[1]),
         tint:rgb(u[1]),gain:rgb(u[code===229?2:3]).multiplyScalar(4),
-        radius:f[code===228?2:1],amount:code===227?f[2]:code===228?f[3]:code===231?u[2]/255:(u[1]>>>24)/255
+        radius:f[code===228?2:1],amount:code===228?f[3]:code===231?u[2]/255:(u[1]>>>24)/255
       }
       if(code===233) {
         const layer=material.layer(op.links[0],node)
@@ -311,6 +353,10 @@ export function compositor(renderer,level,material) {
         params.rect=rectangle(1,16)
         params.uvRect=rectangle(5,32)
         params.b=layer.map||a.texture
+        params.c=layer.userData.detail||a.texture
+        params.firstUV=layer.map?.matrix||identity
+        params.secondUV=layer.userData.detail?.matrix||identity
+        params.detailMode=layer.userData.combine||0
         params.tint.set(layer.color.r,layer.color.g,layer.color.b)
         params.amount=layer.map?layer.opacity:0
         params.mode=(layer.userData.blend??1)|((u[10]&1)<<4)

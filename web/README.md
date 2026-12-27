@@ -52,6 +52,8 @@ Choose **Open** and select a project from the repository. Playback starts at the
 
 For example, run `npm start -- ../werkkzeug3/data/theta/theta_final.k` from `web/` to open Theta by default. The build uses the supplied [Theta recording by paniq](../werkkzeug3/data/theta/LICENSE) and renders the supplied [Debris soundtrack by Ronny](../werkkzeug3/data/debris/LICENSE) with the repository's V2 synthesizer. Both Debris projects use `debris_ost.v2m`. The browser does not open arbitrary audio paths from imported documents.
 
+Theta uses the original event graph to animate materials, particles and the walking creature. Seeking into the creature shot also renders the earlier images that supply its eyes. Walk replays the foot positions in 10 ms steps. It does not probe the terrain. For old font pages without a saved mask or font name, the browser uses a serif fallback.
+
 Use WebGL 2 for the image effects. On slower machines the first frame of a new shot can take several seconds to build. Playback follows the audio clock while music is on, so heavy shots can drop frames. Differences from the original include lighting and material blending, triangle-based fragments, browser font outlines, particle motion and camera noise. Canvas 2D omits image effects and render targets.
 
 ## Play
