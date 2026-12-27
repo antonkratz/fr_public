@@ -6,7 +6,8 @@
     "coverage": "node build.js --coverage",
     "build": "node build.js",
     "start": "node build.js --serve",
-    "test": "node build.js && node test.js",
+    "test": "node build.js && node test.js && npm run test:demos",
+    "test:demos": "node --max-old-space-size=768 test/demos.js",
     "test:shadows": "node build.js && node test/shadows.js"
   },
   "dependencies": {

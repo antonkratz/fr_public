@@ -129,6 +129,23 @@ export function triangulate(item,[mask,threshold]) {
   return {...item,seams:{...item.seams,edges}}
 }
 
+export function smoothAngle(item,angle) {
+  if(!item.seams) return item
+  const {index,attributes:{position}}=item.geo
+  const edges=new Map(item.seams.edges),limit=Math.cos(angle*Math.PI/2)
+  const face=i=>{
+    const j=i-i%3
+    const vertex=k=>new T.Vector3().fromBufferAttribute(position,index.getX(k))
+    return T.Triangle.getNormal(vertex(j),vertex(j+1),vertex(j+2),new T.Vector3())
+  }
+  forEdges(index.array,item.seams,(key,i,j)=>{
+    const flags=edges.get(key)||0
+    if(j>=0&&!(flags&diagonal)&&Math.abs(face(i).dot(face(j)))<limit)
+      edges.set(key,flags|normal|tangent|1)
+  })
+  return rebuild(split({...item,seams:{...item.seams,edges,tangents:true}}))
+}
+
 export function crease(item,{code,u}) {
   const [mask,what,type]=u,bit=0x100<<what
   const idx=item.geo.index.array,state=item.seams

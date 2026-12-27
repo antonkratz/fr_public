@@ -1,5 +1,5 @@
-// Offline renderer specifically for the bundled kkrieger6.v2m (one tempo,
-// pre-Aux V2 instruments). Event layout follows v2/v2mplayer.cpp.
+// Offline renderer for the supplied single-tempo V2M banks.
+// Event layout follows v2/v2mplayer.cpp.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -38,7 +38,8 @@ static uint32_t word(const Bytes &data, size_t offset) {
 
 int main(int argc,char **argv) {
   const bool effects=argc==2 && !strcmp(argv[1],"effects");
-  std::ifstream file(effects?"../werkkzeug3_kkrieger/data/effekkte_optimized.vfx":
+  const bool debris=argc==2 && !strcmp(argv[1],"debris");
+  std::ifstream file(debris?"../werkkzeug3/data/debris/debris_ost.v2m":effects?"../werkkzeug3_kkrieger/data/effekkte_optimized.vfx":
     "../werkkzeug3_kkrieger/data/kkrieger6.v2m",std::ios::binary);
   Bytes song(std::istreambuf_iterator<char>(file),{});
   if(effects) {
@@ -80,12 +81,13 @@ int main(int argc,char **argv) {
   std::stable_sort(events.begin(),events.end(),[](const Event &a,const Event &b){
     return a.tick==b.tick ? a.order<b.order : a.tick<b.tick;
   });
-  if(next()!=22) return 1;
+  const unsigned globalSize=next();
+  if(globalSize!=(debris?23u:22u)) return 1;
   uint8_t globals[24]={};
-  memcpy(globals,&song.at(pos),22);
-  pos+=22;
+  memcpy(globals,&song.at(pos),globalSize);
+  pos+=globalSize;
   auto length=next();
-  const int patches=effects?25:13;
+  const int patches=debris?116:effects?25:13;
   if(pos+length>song.size() || word(song,pos)!=patches*4u) return 1;
   // V2 added four aux sends and returns at channel parameter 2.
   static_assert(offsetof(V2Sound,modnum)==89);
@@ -95,6 +97,13 @@ int main(int argc,char **argv) {
     uint32_t offset=bank.size();
     memcpy(&bank[i*4],&offset,4);
     size_t p=pos+word(song,pos+4*i);
+    // The Debris bank already contains all four Aux parameters.
+    if(debris) {
+      size_t end=pos+(i+1<patches?word(song,pos+4*i+4):length);
+      if(end>pos+length || end!=p+90+3*song.at(p+89)) return 1;
+      bank.insert(bank.end(),song.begin()+p,song.begin()+end);
+      continue;
+    }
     for(int j=0;j<85;j++) {
       if(j==aux) bank.insert(bank.end(),4,0);
       bank.push_back(song.at(p++));

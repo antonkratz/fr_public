@@ -36,9 +36,23 @@ These commands run from `web/`.
 | `npm run build -- ~/Downloads/Game.k --player` | Build a saved game and open the hosted index in player mode |
 | `npm start -- ~/Downloads/Demo.k` | Build and serve a saved composition |
 | `npm test` | Rebuild the default project and run the tests |
+| `npm run test:demos` | Check both versions of Theta and Debris against the original project files |
 | `npm run test:shadows` | Check stencil shadows in headless Chromium with SwiftShader |
 
 Each build replaces generated files in `dist/`. Copy `dist/editor.html` or `dist/player.html` to keep a self-contained version. Each contains the selected project, source modules, three.js, licenses and any rendered soundtrack. Both were tested over HTTP without additional runtime HTTP requests. Direct opening from disk was not tested. The smaller `index.html` needs the other files in `dist/` and an HTTP server. Set `PORT` to change the local server port.
+
+## Watch Theta and Debris
+
+Choose **Open** and select a project from the repository. Playback starts at the first shot. Use **Music** to start the soundtrack at the current position. The slider, pause button and **Restart** control the picture and music together. Use **Expand** for a larger preview.
+
+| Demo | Projects |
+| --- | --- |
+| fr-038: Theta | [Final](../werkkzeug3/data/theta/theta_final.k) · [Party](../werkkzeug3/data/theta/theta_party.k) |
+| fr-041: Debris | [9241](../werkkzeug3/data/debris/debris_9241.k) · [9241_c](../werkkzeug3/data/debris/debris_9241_c.k) |
+
+For example, run `npm start -- ../werkkzeug3/data/theta/theta_final.k` from `web/` to open Theta by default. The build uses the supplied [Theta recording by paniq](../werkkzeug3/data/theta/LICENSE) and renders the supplied [Debris soundtrack by Ronny](../werkkzeug3/data/debris/LICENSE) with the repository's V2 synthesizer. Both Debris projects use `debris_ost.v2m`. The browser does not open arbitrary audio paths from imported documents.
+
+Use WebGL 2 for the image effects. On slower machines the first frame of a new shot can take several seconds to build. Playback follows the audio clock while music is on, so heavy shots can drop frames. Differences from the original include lighting and material blending, triangle-based fragments, browser font outlines, particle motion and camera noise. Canvas 2D omits image effects and render targets.
 
 ## Play
 
@@ -74,7 +88,7 @@ The browser interprets animation expressions, splines, timed events, conditional
 
 The level test in `test.js` walks from spawn 1 through the doors and spiral corridor to the final lift. It disables enemies to isolate navigation. Separate tests cover combat, wave activation, ammunition, checkpoint recovery and collectible timers. A complete playthrough with combat enabled remains unverified.
 
-**Compatibility** lists skipped operators encountered in the current preview. Unsupported nodes generally pass their first input through. A zero count does not imply exact compatibility. The browser approximates subdivision and selection, textures, material passes, lighting, particles, limb motion and collision response. Each image effect graph supports one viewport source. A Demo can draw successive viewports, as in the [game counter example](docs/game-development.md#display-life-and-ammunition). Some MinMesh operations, specialist effects and parameter combinations remain unsupported. The player uses the project camera curves and displays the credit text as a browser overlay. It starts the game after the sequence and omits the original menu.
+**Compatibility** lists skipped operators encountered in the current preview. Unsupported nodes generally pass their first input through. A zero count does not imply exact compatibility. The browser approximates subdivision and selection, textures, material passes, lighting, particles, limb motion and collision response. A Demo can schedule and combine separate viewports, capture intermediate images on WebGL and draw successive layers, as in the [game counter example](docs/game-development.md#display-life-and-ammunition). Some MinMesh operations, specialist effects and parameter combinations remain unsupported. The .kkrieger player uses the project camera curves and displays the credit text as a browser overlay. It starts the game after the sequence and omits the original menu.
 
 The build does not generate or import `.kx`, build the original Windows executable or reproduce the 96 KB packer. The optional Linux audio tool uses the repository's V2 C++ synth and a sequencer for the supplied `kkrieger6.v2m` and `effekkte_optimized.vfx`. It caches the encoded track and 25 mono clips under `.cache/`. It does not accept arbitrary V2M files.
 

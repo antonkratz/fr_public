@@ -76,7 +76,7 @@ function applyState(game,op,u=op.u) {
   }
 }
 
-export function pose(nodes,scene,game,dt,enemy=null,event=null) {
+export function pose(nodes,scene,game,dt,enemy=null,event=null,curve) {
   const beat=game.time*(scene.bpm||60)/60
   const vars=event?.slice()|| (enemy?walk(enemy,scene):[])
   vars[0]??=Array(4).fill(beat)
@@ -93,11 +93,11 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
     m.copy(item.m)
     if(parent) m.premultiply(parent.m)
     const v=(parent?.vars||vars).slice()
-    node.curve=parent?.curve
+    node.curve=parent?parent.curve:curve
     node.vars=v
     if(op.program?.some(a=>a.byte===27)) for(let i=0;i<4;i++) v[28+i]=m.elements.slice(4*i,4*i+4)
     if(item.delay) node.amount=delay(node,item.delay,game.switches,v,dt)
-    const f=animate(op,v,scene.splines,parent?.curve),u=f===op.f?op.u:new Uint32Array(f.buffer,f.byteOffset,f.length)
+    const f=animate(op,v,scene.splines,node.curve),u=f===op.f?op.u:new Uint32Array(f.buffer,f.byteOffset,f.length)
     switch(op.code) {
       case 5: case 6: case 22: {
         const matches=e=>!e.disabled&&(e.index===op.id||e.name&&e.name===op.name)
@@ -151,6 +151,9 @@ export function pose(nodes,scene,game,dt,enemy=null,event=null) {
         if(game.press==='ArrowDown' && u[2]&1) game.switches[u[0]]++
         game.switches[u[0]]=(game.switches[u[0]]+u[1])%(u[1]||1)
         break
+      case 0x6b: node.chain={f,u};break
+      case 0x184: node.ambient=u[0];break
+      case 0x74: case 0x75: node.filter={op,f,u};break
       case 0x61: node.print=f;break
       case 0x0f: node.lens=f;break
       case 0xc0: case 0xc3: case 0xc6: m.multiply(srt(f));break

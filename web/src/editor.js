@@ -1,7 +1,7 @@
 import {operatorPage} from './page.js'
 import {stackEditor,timelineEditor,splineEditor} from './author.js'
 import {readWerk,changeWerk,reviseWerk,defaultOutput,editString} from './werk.js'
-import {bitmapFile,bitmapReader} from './bitmap.js'
+import {bitmapFile,bitmapReader,decodeImports,reuseImports} from './bitmap.js'
 import {compile} from './geometry.js'
 import {viewport} from './view.js'
 import {projectDoc,openProject,writeProject,expression,template,defaults,isFloat,stackProject,fromStore} from './projects.js'
@@ -18,7 +18,25 @@ const row = parent=>{const r=element('div',undefined,parent);r.className='row';r
 const option = (select,label,value)=>select.add(new Option(label,value))
 let classes,view,doc,output,selected,root,result,fileName,paused=false,changed=false
 const history=[]
-let music,context,soundData
+let music,context,soundData,trackFile,trackUrl
+const tracks=new Map()
+function selectMusic() {
+  music?.pause()
+  $('music').classList.remove('active')
+  if(trackUrl) URL.revokeObjectURL(trackUrl)
+  trackUrl=null
+  trackFile=tracks.get(doc.music?.split(/[\\/]/).pop())
+  music=trackFile?new Audio():null
+  $('music').hidden=!music
+  if(!music) return
+  music.loop=doc.music==='kkrieger6.v2m'
+  music.volume=.6
+  music.onerror=()=>{
+    $('music').classList.remove('active')
+    $('music').title='Audio output failed. Check the browser audio device.'
+  }
+  music.onended=()=>$('music').classList.remove('active')
+}
 const clips=new Map()
 function enableAudio() {
   if(!soundData||!window.AudioContext) return
@@ -38,11 +56,26 @@ function enableAudio() {
 window.addEventListener('keydown',enableAudio)
 window.addEventListener('pointerdown',enableAudio)
 $('music').onclick=async()=>{
-  if(music.paused) {
-    if(music.error) music.load()
-    try {await music.play()} catch(e) {error(e)}
-  } else music.pause()
-  $('music').classList.toggle('active',!music.paused)
+  const audio=music
+  if(!audio) return
+  try {
+    if($('music').classList.contains('active')) audio.pause()
+    else {
+      // The local server need not support byte ranges. A Blob also makes
+      // the first seek reliable for a self-contained HTML document.
+      if(!trackUrl) {
+        const blob=await fetchData(trackFile,'blob')
+        if(music!==audio) return
+        audio.src=trackUrl=URL.createObjectURL(blob)
+      }
+      if(result.sequence) {
+        audio.currentTime=view.clock
+        if(paused) pausePreview(false)
+      }
+      await audio.play()
+    }
+    if(music===audio) $('music').classList.toggle('active',!audio.paused)
+  } catch(e) {if(music===audio) error(e)}
 }
 const info = op=>(doc?.version<=13&&classes[op.code]?.legacy)||classes[op.code]||{group:'OTHER',name:'0x'+op.code.toString(16),types:'',labels:[]}
 function operatorMenu(select) {
@@ -84,6 +117,7 @@ function frame({game,playing,clock,triangles,cpu,intro,freeCamera}) {
   }
   document.body.classList.toggle('playing',playing)
   document.body.classList.toggle('hurt',playing && game.hurt>0)
+  if(result.sequence) $('report').textContent='Compatibility · '+result.skipped.size+' skipped'
   const demo=result.authoredView&&!result.spawns.length
   $('play').textContent=playing?'■ Stop':demo?'↻ Restart':'▶ Play'
   $('freeCamera').hidden=!result.authoredView||playing||!!intro
@@ -110,8 +144,9 @@ function render(op=output) {
     const preview=info(op).group==='MATERIAL' || (op!==doc.root && isBitmap(op))
     const next=compile(doc,preview?null:op)
     view.stop()
+    if(result?.sequence) {music?.pause();$('music').classList.remove('active')}
     view.show(doc,next,preview?op:null)
-    $('time').max=(next.timeline||[]).reduce((t,e)=>Math.max(t,Math.ceil(e.stop*60/(next.bpm||60))),60)
+    $('time').max=next.sequence?.duration||(next.timeline||[]).reduce((t,e)=>Math.max(t,Math.ceil(e.stop*60/(next.bpm||60))),60)
     result=next
     root=op
     grid.show(op)
@@ -479,6 +514,7 @@ function select(op,navigate=false) {
       picker.onchange=()=>edit(p=>{const node=p.nodes[op.id];node.curves??=[];node.curves[i]=picker.value})
     }
     if(op.code===0x96||op.code===0x110||op.code===0xe9||op.code===0x61) link('Material',0,doc.ops.filter(o=>info(o).group==='MATERIAL'))
+    if(op.code===0xeb) link('Render Target',0,doc.ops.filter(o=>o.code===0x26))
     if(op.code===0xd3) {
       const textures=doc.ops.filter(isBitmap)
       material20Slots.forEach((name,i)=>link(name,i,textures))
@@ -518,7 +554,7 @@ function select(op,navigate=false) {
   } else {
     if(doc.names.get(op.name)===op) {
       const button=element('button','Use in new project',row(panel),()=>{
-        load('Composition.json',fromStore(doc,op.name))
+        load('Composition.json',fromStore(doc,op.name)).catch(error)
       })
       button.title='Embed the current .k file as a library in an editable JSON composition'
     }
@@ -708,6 +744,7 @@ function edit(fn,id=selected?.id) {
   } catch(e) {select(selected);error(e)}
 }
 function install(next,id,store,keep=false) {
+  if(keep) reuseImports(next,doc)
   const page=keep?Math.min(+$('page').value,next.pages.length-1):0
   $('newPage').hidden=!next.custom
   const preview=keep&&root!==output&&next.ops.length>=doc.ops.length?root?.id:null
@@ -721,16 +758,16 @@ function install(next,id,store,keep=false) {
     const code=+opt.value
     opt.hidden=opt.disabled=!doc.custom&&([0x3a,203,205].includes(code)||!classes[code].conv)
   }
-  $('music').hidden=!music || doc.music!=='kkrieger6.v2m'
-  if($('music').hidden) {music?.pause();$('music').classList.remove('active')}
+  if(!keep) {selectMusic();pausePreview(false)}
   $('search').value=''
   $('summary').textContent=doc.pages.length+(doc.pages.length===1?' page':' pages')+'  /  '+doc.ops.length.toLocaleString('en-US')+' operators  /  '+(doc.custom?'Web project':'Werk v'+doc.version)
   $('total').textContent=doc.pages.length.toLocaleString('en-US')
   select(doc.ops[id]||(keep?doc.pages[page].ops[0]:doc.custom?doc.ops[0]:output),!keep)
   render(doc.ops[preview]||output)
 }
-function load(name,data,store) {
+async function load(name,data,store) {
   const next=/\.k$/i.test(name)?openProject(data,classes):projectDoc(stackProject(data instanceof ArrayBuffer?JSON.parse(new TextDecoder().decode(data)):data,classes),classes)
+  await decodeImports(next)
   fileName=next.custom&&!next.library?name.replace(/\.json$/i,'.k'):name
   $('filename').textContent=fileName
   history.length=0
@@ -745,6 +782,7 @@ $('freeCamera').onclick=()=>view.setFreeCamera(!view.freeCamera)
 $('play').onclick=()=>{
   if(result.authoredView&&!result.spawns.length) {
     view.setFreeCamera(false)
+    if(result.sequence&&music) music.currentTime=0
     view.seek(0)
     pausePreview(false)
   } else if(view.playing) view.stop()
@@ -758,10 +796,18 @@ $('home').onclick=()=>{render();if(!doc.custom) select(output,true)}
 function pausePreview(value) {
   paused=value
   view.pause(value)
+  if(result?.sequence&&music&&$('music').classList.contains('active')) {
+    if(value) music.pause()
+    else music.play().catch(error)
+  }
   $('pause').textContent=value?'▶':'Ⅱ'
 }
 $('pause').onclick=()=>pausePreview(!paused)
-$('time').oninput=()=>view.seek(+$('time').value)
+$('time').oninput=()=>{
+  const t=+$('time').value
+  if(result.sequence&&music) music.currentTime=t
+  view.seek(t)
+}
 $('search').oninput=list
 $('newPage').onclick=()=>{
   const name=prompt('Page name')?.trim()
@@ -835,14 +881,14 @@ const discard=()=>!changed||confirm('Discard unsaved changes?')
 $('new').onchange=()=>{
   const mode=$('new').value
   $('new').value=''
-  if(mode && discard()) load(mode+'.json',template(mode))
+  if(mode && discard()) load(mode+'.json',template(mode)).catch(error)
 }
 $('open').onclick=()=>$('file').click()
 $('file').onchange=async()=>{
   const file=$('file').files[0]
   $('file').value=''
   if(file && discard()) {
-    try {load(file.name,await file.arrayBuffer())} catch(e) {error(e)}
+    try {await load(file.name,await file.arrayBuffer())} catch(e) {error(e)}
   }
 }
 $('save').onclick=()=>{
@@ -881,19 +927,14 @@ try {
   const manifest=await fetchData('manifest.json')
   if(manifest.music) {
     soundData=await fetchData('effects.pcm','arrayBuffer')
-    music=new Audio(files['music.ogg']||'music.ogg')
-    music.loop=true
-    music.volume=.6
-    music.onerror=()=>{
-      $('music').classList.remove('active')
-      $('music').title='Audio output failed. Check the browser audio device.'
-    }
+    tracks.set('kkrieger6.v2m','music.ogg')
   }
+  for(const [name,file] of Object.entries(manifest.tracks||{})) tracks.set(name,file)
   classes=await fetchData('classes.json')
 
   operatorMenu($('add'))
-  view=viewport(document.querySelector('canvas'),frame)
-  load(manifest.name,await fetchData(manifest.file,'arrayBuffer'),manifest.root)
+  view=viewport(document.querySelector('canvas'),frame,()=>music&&!music.paused?music.currentTime:null,error)
+  await load(manifest.name,await fetchData(manifest.file,'arrayBuffer'),manifest.root)
   const mode=document.body.dataset.mode
   const direct=new URLSearchParams(location.search).has('play')
   if(mode==='player'||(!mode&&manifest.player)||direct) {

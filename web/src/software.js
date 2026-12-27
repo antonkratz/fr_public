@@ -199,7 +199,21 @@ export function softwareRenderer(canvas) {
     })
     const queue=[]
     scene.traverseVisible(obj=>{
-      if(!obj.isMesh||obj.isInstancedMesh||!frustum.intersectsObject(obj)) return
+      if(!obj.isMesh||!frustum.intersectsObject(obj)) return
+      if(obj.isInstancedMesh) {
+        const {geometry,material,renderOrder}=obj
+        if(!geometry.boundingSphere) geometry.computeBoundingSphere()
+        const sphere=new T.Sphere(),m=new T.Matrix4()
+        for(let i=0;i<obj.count;i++) {
+          obj.getMatrixAt(i,m)
+          m.premultiply(obj.matrixWorld)
+          sphere.copy(geometry.boundingSphere).applyMatrix4(m)
+          if(frustum.intersectsSphere(sphere)) queue.push({
+            obj:{geometry,material,renderOrder,matrixWorld:m.clone()},
+            transparent:!!material.transparent,z:sphere.center.applyMatrix4(camera.matrixWorldInverse).z})
+        }
+        return
+      }
       const transparent=!!obj.material.transparent
       const z=transparent?pos.copy(obj.geometry.boundingSphere.center).applyMatrix4(obj.matrixWorld)
         .applyMatrix4(camera.matrixWorldInverse).z:0

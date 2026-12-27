@@ -46,16 +46,16 @@ export function lampGlow(renderer) {
 // One input texture per connected IPP branch. Keep render targets between
 // frames and release them when the editor switches to another graph.
 export function compositor(renderer,level,material) {
-  const targets=[],quad=new T.PlaneGeometry(2,2),camera=new T.Camera()
+  const saved=new Map(),targets=[],quad=new T.PlaneGeometry(2,2),camera=new T.Camera()
   const mat=new T.ShaderMaterial({
     depthTest:false,depthWrite:false,toneMapped:!!level.post,
-    uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','center','radius','amount','steps','rect','uvRect'].map(k=>[k,{value:null}])),
+    uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','dark','light','offset','bias','center','radius','amount','steps','rect','uvRect'].map(k=>[k,{value:null}])),
     vertexShader:'varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader:`
       uniform sampler2D a,b,c;
       uniform vec2 pixel,center;
       uniform vec4 rect,uvRect;
-      uniform vec3 tint,gain;
+      uniform vec3 tint,gain,dark,light,offset,bias;
       uniform int kind,mode,steps;
       uniform float radius,amount;
       varying vec2 v;
@@ -71,6 +71,23 @@ export function compositor(renderer,level,material) {
       }
       void main() {
         vec3 x=texture2D(a,v).rgb,y=x;
+        if(kind==116) {
+          vec3 d=x-tint;
+          y=max(vec3(0.),mix(vec3(dot(d,vec3(1.))/max(.001,3.-dot(tint,vec3(1.)))),d,amount));
+        }
+        if(kind==117) {
+          float gray=dot(x,vec3(1./3.));
+          float t=clamp((gray-center.x)/max(.00001,center.y-center.x),0.,1.);
+          y=mode==1?vec3(t):clamp(mix(x*light+gray*bias,x*dark+gray*offset,t)-tint,0.,1.)*gain;
+        }
+        if(kind==118) {
+          y=vec3(0.);
+          for(int i=-4;i<=4;i++) y+=texture2D(a,v+float(i)*center).rgb*(5.-abs(float(i)))*amount/25.;
+        }
+        if(kind==119) {
+          vec3 bloom=x*tint,base=texture2D(b,v).rgb*gain;
+          y=base+bloom-amount*base*bloom;
+        }
         if(kind==-1) y=vec3(x.r,texture2D(b,v).gb);
         if(kind==227 || kind==229) {
           vec3 blur=vec3(0.);
@@ -91,11 +108,20 @@ export function compositor(renderer,level,material) {
         if(kind==231) y=combine(x,texture2D(b,v).rgb)*gain;
         if(kind==232) y=mix(texture2D(b,v).rgb,texture2D(c,v).rgb,x);
         if(kind==233) {
-          if(mode==1) y=vec3(0.);
+          if(mode>=16) y=vec3(0.);
           vec2 q=(vec2(v.x,1.-v.y)-rect.xy)/rect.zw;
           if(all(greaterThanEqual(q,vec2(0.))) && all(lessThanEqual(q,vec2(1.)))) {
             vec4 layer=texture2D(b,uvRect.xy+q*uvRect.zw);
-            y=mix(y,layer.rgb*tint,layer.a*amount);
+            vec3 s=layer.rgb*tint;
+            int blend=mode&15;
+            if(blend==0) y=s;
+            if(blend==1) y=mix(y,s,layer.a*amount);
+            if(blend==2) y+=s;
+            if(blend==3) y*=s;
+            if(blend==4) y*=2.*s;
+            if(blend==5) y+=s*(1.-y);
+            if(blend==6) y-=s;
+            if(blend==7) y+=s*(1.-2.*y);
           }
         }
         if(kind==236) {
@@ -131,28 +157,38 @@ export function compositor(renderer,level,material) {
   const mesh=new T.Mesh(quad,mat)
   mesh.frustumCulled=false
   const rgb=u=>new T.Vector3(u>>16&255,u>>8&255,u&255).divideScalar(255)
-  function draw(scene,view,time,frame) {
+  for(const k of ['dark','light','offset','bias','tint','gain']) mat.uniforms[k].value=new T.Vector3()
+  for(const k of ['rect','uvRect']) mat.uniforms[k].value=new T.Vector4()
+  for(const k of ['pixel','center']) mat.uniforms[k].value=new T.Vector2()
+  function draw(scene,view,time,frame,program) {
     const size=renderer.getDrawingBufferSize(new T.Vector2()),cache=new Map()
     const [left,top,right,bottom]=frame?.window||[0,0,1,1]
     const flags=frame?.flags??3
-    if(!level.post&&frame?.size===4&&!frame.stereo&&(flags&3)===3&&
+    if(!program&&!level.post&&frame?.size===4&&!frame.stereo&&(flags&3)===3&&
       !left&&!top&&right===1&&bottom===1) {
       renderer.render(scene,view)
       return renderer.info.render.triangles
     }
     let count=0
-    function target(scale=1,dimensions) {
+    function target(scale=1,dimensions,viewport=false) {
       if(count>=32) throw Error('Too many simultaneous image passes')
       const t=targets[count]??=new T.WebGLRenderTarget(1,1,{type:renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType})
       count++
       if(dimensions) t.setSize(...dimensions)
       else t.setSize(Math.max(1,Math.floor(size.x*scale)),Math.max(1,Math.floor(size.y*scale)))
+      if(!viewport) {
+        t.scissorTest=false
+        t.viewport.set(0,0,t.width,t.height)
+      }
       return t
     }
     const sizes=[[1024,512],[512,256],[256,128],[Math.min(size.x,1024),Math.min(size.y,512)]]
     let triangles=0
-    function renderEye(sign) {
-      const t=target(1,sizes[frame?.size])
+    function renderEye(sign,scene,view,frame,previous) {
+      const [left,top,right,bottom]=frame?.window||[0,0,1,1]
+      const flags=frame?.flags??3
+      const t=target(1,sizes[frame?.size],!previous)
+      if(previous&&!(flags&1)) copy(previous,null,t)
       const x=Math.floor(t.width*left),y=Math.floor(t.height*(1-bottom))
       const w=Math.max(1,Math.round(t.width*(right-left))),h=Math.max(1,Math.round(t.height*(bottom-top)))
       const moved=t.scissorTest&&!t.viewport.equals(new T.Vector4(x,y,w,h))
@@ -179,7 +215,7 @@ export function compositor(renderer,level,material) {
           renderer.setScissorTest(true)
         }
         renderer.setClearColor(bg,1)
-        renderer.clear(!!(flags&1)||!!sign,!!(flags&2)||!!sign,false)
+        if(flags&3||sign) renderer.clear(!!(flags&1)||!!sign,!!(flags&2)||!!sign,false)
         renderer.render(scene,eye)
         triangles+=renderer.info.render.triangles
       } finally {
@@ -192,12 +228,6 @@ export function compositor(renderer,level,material) {
       return t
     }
     function copy(a,b,output) {
-      mat.uniforms.rect.value=new T.Vector4()
-      mat.uniforms.uvRect.value=new T.Vector4()
-      mat.uniforms.pixel.value=new T.Vector2()
-      mat.uniforms.center.value=new T.Vector2()
-      mat.uniforms.tint.value=new T.Vector3()
-      mat.uniforms.gain.value=new T.Vector3()
       mat.uniforms.kind.value=b?-1:0
       mat.uniforms.a.value=a.texture
       mat.uniforms.b.value=(b||a).texture
@@ -206,13 +236,62 @@ export function compositor(renderer,level,material) {
       renderer.render(mesh,camera)
       return output
     }
-    const src=frame?.stereo?copy(renderEye(-1),renderEye(1),target()):renderEye(0)
+    function render(scene,view,frame,previous) {
+      const eye=sign=>renderEye(sign,scene,view,frame,previous)
+      return frame?.stereo?copy(eye(-1),eye(1),target()):eye(0)
+    }
+    function filter(a,{op,f,u}) {
+      const pass=(input,kind,params,scale)=>{
+        const output=target(scale)
+        for(const [k,v] of Object.entries({kind,a:input.texture,b:input.texture,c:input.texture,...params}))
+          mat.uniforms[k].value=v
+        renderer.setRenderTarget(output)
+        renderer.render(mesh,camera)
+        return output
+      }
+      if(op.code===0x75) return pass(a,117,{center:new T.Vector2(f[1],f[2]),dark:rgb(u[3]),light:rgb(u[4]),
+        gain:rgb(u[5]).multiplyScalar(f[10]),tint:rgb(u[6]),mode:u[7]&1,offset:rgb(u[8]),bias:rgb(u[9])})
+      // Exec_Effect_Glare and effect_glare2/3.psh.
+      const scale=(u[1]&1) ? .25 : .5
+      let t=pass(a,116,{tint:rgb(u[2]),amount:f[9]},scale)
+      for(let i=0;i<2;i++) if(f[5+i]>0) {
+        const step=f[5+i]
+        t=pass(t,118,{center:new T.Vector2(step,0),amount:1},scale)
+        t=pass(t,118,{center:new T.Vector2(0,step*size.x/size.y),amount:f[7+i]},scale)
+      }
+      return pass(t,119,{b:a.texture,tint:rgb(u[3]),gain:rgb(u[4]),amount:f[10]})
+    }
+    let src
     function run(node) {
       if(!node) return src
       if(cache.has(node)) return cache.get(node)
       const {op}=node,code=op.code
+      if(code===0xea||code===6) {
+        const previous=src
+        for(const input of node.inputs) src=run(input)
+        cache.set(node,src)
+        src=previous
+        return cache.get(node)
+      }
       const inputs=node.inputs.map(run)
-      const f=animate(op,[Array(4).fill(time*(level.bpm||60)/60)],level.splines),u=new Uint32Array(f.buffer,f.byteOffset,f.length)
+      if(code===0xf0) {
+        const {scene,eye,frame,filters}=node.stage
+        let out=render(scene,eye,frame,src)
+        for(const fx of filters) out=filter(out,fx)
+        cache.set(node,out)
+        return out
+      }
+      if(code===0xeb) {
+        const name=op.links[0],input=inputs.at(-1)
+        if(input) {
+          if(!saved.has(name)) saved.set(name,new T.WebGLRenderTarget(input.width,input.height))
+          const rt=saved.get(name)
+          copy(input,null,rt)
+          material.capture(name,rt.texture)
+        }
+        return input||src
+      }
+      const f=animate(op,node.vars||[Array(4).fill(time*(level.bpm||60)/60)],level.splines,node.curve),u=new Uint32Array(f.buffer,f.byteOffset,f.length)
       const a=inputs[0]||src
       const output=node===level.post?null:target([1,.5,.25][u[0]]||1)
       const params={
@@ -224,7 +303,7 @@ export function compositor(renderer,level,material) {
         radius:f[code===228?2:1],amount:code===227?f[2]:code===228?f[3]:code===231?u[2]/255:(u[1]>>>24)/255
       }
       if(code===233) {
-        const layer=material(op.links[0])
+        const layer=material.layer(op.links[0],node)
         function rectangle(offset,flag) {
           const [x,y,w,h]=f.slice(offset,offset+4)
           return u[10]&flag?new T.Vector4(x-w/2,y-h/2,w,h):new T.Vector4(x,y,w-x,h-y)
@@ -234,7 +313,7 @@ export function compositor(renderer,level,material) {
         params.b=layer.map||a.texture
         params.tint.set(layer.color.r,layer.color.g,layer.color.b)
         params.amount=layer.map?layer.opacity:0
-        params.mode=u[10]&1
+        params.mode=(layer.userData.blend??1)|((u[10]&1)<<4)
       }
       if(code===236) params.center.set(f[3],f[4])
       if(code===236||code===237) params.amount=f[2]
@@ -245,10 +324,19 @@ export function compositor(renderer,level,material) {
       return output
     }
     try {
-      if(level.post) run(level.post)
-      else copy(src,null,null)
+      if(program) {
+        src=target()
+        renderer.setRenderTarget(src)
+        renderer.clear()
+        for(const output of program.outputs) src=run(output)
+        copy(src,null,null)
+      } else {
+        src=render(scene,view,frame)
+        if(level.post) run(level.post)
+        else copy(src,null,null)
+      }
     } finally {renderer.setRenderTarget(null)}
     return triangles
   }
-  return {draw,dispose(){for(const t of targets)t.dispose();quad.dispose();mat.dispose()}}
+  return {draw,dispose(){for(const t of [...targets,...saved.values()])t.dispose();quad.dispose();mat.dispose()}}
 }

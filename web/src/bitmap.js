@@ -138,6 +138,46 @@ export function bitmapFile({data,width,height}) {
   }
   return bytes
 }
+function importBytes(doc,op) {
+  return op.bytes||(op.blob&&new Uint8Array((doc.library||doc).buffer,op.blobOffset,op.blob))
+}
+
+// Keep the original Import blob for saving. Binary edits rebuild the
+// operator records, so reuse decoded images whose source bytes still match.
+export function reuseImports(doc,previous) {
+  const cached=previous.ops.filter(op=>op.decoded)
+  if(!cached.length) return
+  for(const op of doc.ops) {
+    if(op.code!==0x3a) continue
+    const bytes=importBytes(doc,op)
+    if(!bytes||bytes[0]!==255||bytes[1]!==216) continue
+    const match=cached.find(old=>{
+      const source=importBytes(previous,old)
+      return source.length===bytes.length&&bytes.every((b,i)=>source[i]===b)
+    })
+    if(match) op.decoded=match.decoded
+  }
+}
+export async function decodeImports(doc) {
+  for(const op of doc.ops) {
+    if(op.code!==0x3a) continue
+    const bytes=importBytes(doc,op)
+    if(!bytes||bytes[0]!==255||bytes[1]!==216) continue
+    let image
+    try {
+      image=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}))
+      // Bitmap_Import crops to the next smaller powers of two.
+      const size=x=>2**Math.min(11,Math.floor(Math.log2(x)))
+      const w=size(image.width),h=size(image.height)
+      const ctx=new OffscreenCanvas(w,h).getContext('2d')
+      ctx.drawImage(image,0,0)
+      op.decoded=bitmapFile(ctx.getImageData(0,0,w,h))
+    } catch {
+      // Report unreadable blobs only when the bitmap is actually used.
+    } finally {image?.close()}
+  }
+}
+
 function imported(bytes,n,out) {
   if(!bytes||bytes.length<54||bytes[0]!==66||bytes[1]!==77) return false
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length)
@@ -276,7 +316,7 @@ function blur(a,n,u,f,sharpen) {
   return src
 }
 
-export function bitmapReader(doc,n,skipped=new Set()) {
+export function bitmapReader(doc,n,skipped=new Set(),renderViewport) {
   const pages=fontPages(),stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
   const cache = new Map(), active = new Set()
   const zero = new Uint8ClampedArray(n*n*4)
@@ -289,21 +329,26 @@ export function bitmapReader(doc,n,skipped=new Set()) {
     active.add(op)
     const data = render(op)
     active.delete(op)
-    if (op.name || doc.custom) cache.set(op,data)
+    if (op.name || doc.custom || op.code===0x3f) cache.set(op,data)
     return data
   }
   function render(op) {
-    const {code,u,f,links,inputs,store,bytes,blob,blobOffset}=op
+    const {code,u,f,links,inputs,store}=op
     if(code===0x3a) {
       const out=zero.slice()
-      if(!imported(bytes||(blob&&new Uint8Array((doc.library||doc).buffer,blobOffset,blob)),n,out))
-        skipped.add('Import needs an embedded, uncompressed BMP')
+      if(!imported(op.decoded||importBytes(doc,op),n,out))
+        skipped.add('Import needs a readable embedded BMP or JPEG')
       return out
     }
     if (code===1) return read(store||inputs[0]||(doc.library||doc).names.get(links[0]))
+    if(code===0x3f) {
+      const data=renderViewport?.(inputs[0],n)
+      if(!data) skipped.add(code)
+      return data||zero
+    }
     const a = read(inputs[0])
-    if ([2,3,0x25,0x41].includes(code)) return a
-    if (code<0x21 || code>0x43 || [0x26,0x3a,0x3f,0x40,0x41,0x42].includes(code)) {
+    if ([2,3,0x25,0x26,0x41].includes(code)) return a
+    if (code<0x21 || code>0x43 || [0x40,0x42].includes(code)) {
       skipped.add(code)
       return a
     }
@@ -322,7 +367,7 @@ export function bitmapReader(doc,n,skipped=new Set()) {
       return out
     }
     if(code===0x31) {
-      const saved=bytes||(blob&&new Uint8Array((doc.library||doc).buffer,blobOffset,blob))
+      const saved=importBytes(doc,op)
       return bitmapText(op,saved,stores,pages,n,a,skipped)
     }
     if(code===0x36) {

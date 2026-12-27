@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url'
 import {defaultOutput} from './src/werk.js'
 import {compile} from './src/geometry.js'
 import {projectDoc,openProject} from './src/projects.js'
-import {soundtrack} from './music.js'
+import {soundtrack,debrisMusic} from './music.js'
 import {coverage} from './coverage.js'
 import {standalone} from './standalone.js'
 
@@ -60,7 +60,7 @@ const binary = /\.k$/i.test(name)
 const bytes = readFileSync(project)
 const file = binary?'project.k':'project.json'
 let music=false
-for(const old of ['project.json','project.k','music.ogg','effects.pcm']) {
+for(const old of ['project.json','project.k','music.ogg','effects.pcm','theta.ogg','debris.ogg']) {
   const path=resolve(out,old)
   if(old!==file && statSync(path,{throwIfNoEntry:false})?.isFile()) unlinkSync(path)
 }
@@ -85,8 +85,21 @@ if(doc.music==='kkrieger6.v2m' && !args.includes('--silent')) {
     music=true
   } catch(e) { console.warn('Building without music.',e.message) }
 }
+const tracks={}
+if(!args.includes('--silent')) {
+  copy('../werkkzeug3/data/theta/theta.ogg')
+  tracks['theta.ogg']='theta.ogg'
+  try {
+    copy(debrisMusic(),'debris.ogg')
+    tracks['debris.v2m']=tracks['debris_ost.v2m']='debris.ogg'
+    copy('../v2/LICENSE.txt','V2-LICENSE.txt')
+  } catch(e) { console.warn('Building without Debris audio.',e.message) }
+  writeFileSync(out+'/DEMO-LICENSE.txt',
+    'fr-038: Theta by farbrausch, music by paniq (theta.ogg)\n'+readFileSync('../werkkzeug3/data/theta/LICENSE','utf8')+
+    '\nfr-041: Debris by farbrausch, music by Ronny (debris_ost.v2m rendered to Opus)\n'+readFileSync('../werkkzeug3/data/debris/LICENSE','utf8'))
+}
 writeFileSync(out+'/'+file,bytes)
-const manifest={name,file,root:selected,music,player:args.includes('--player')}
+const manifest={name,file,root:selected,music,tracks,player:args.includes('--player')}
 writeFileSync(out+'/manifest.json',JSON.stringify(manifest))
 standalone(out,manifest)
 console.log('Built',out)

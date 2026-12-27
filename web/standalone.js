@@ -9,7 +9,7 @@ export function standalone(dir,manifest) {
   const imports={}
   for (const file of ['three.core.min.js','three.module.min.js','OrbitControls.js',
     'BufferGeometryUtils.js','editor.js','page.js','game.js','werk.js','projects.js','geometry.js','bitmap.js','font.js','print.js','view.js',
-    'animation.js','author.js','camera.js','runtime.js','mesh.js','crease.js','effects.js','post.js','software.js','intro.js','lighting.js','shadows.js']) {
+    'animation.js','demo.js','deform.js','pipe.js','outline.js','chains.js','paths.js','author.js','camera.js','runtime.js','mesh.js','crease.js','effects.js','post.js','software.js','intro.js','lighting.js','shadows.js']) {
     const src=read(file).toString().replace(/(\bfrom\s*['"])\.\/([-\w.]+\.js['"])/g,'$1werk/$2')
     imports[file==='three.module.min.js'?'three':'werk/'+file]='data:text/javascript;base64,'+Buffer.from(src).toString('base64')
   }
@@ -21,7 +21,9 @@ export function standalone(dir,manifest) {
   if(manifest.music) files['music.ogg']=data('music.ogg','audio/ogg')
   if(manifest.music) files['effects.pcm']=data('effects.pcm','application/octet-stream')
   const notices=['WERKKZEUG-LICENSE.txt','THREE-LICENSE.txt']
-  if(manifest.music) notices.push('V2-LICENSE.txt')
+  for(const file of new Set(Object.values(manifest.tracks||{}))) files[file]=data(file,'audio/ogg')
+  if(manifest.music||manifest.tracks?.['debris.v2m']) notices.push('V2-LICENSE.txt')
+  if(manifest.tracks?.['theta.ogg']) notices.push('DEMO-LICENSE.txt')
   const html=read('index.html').toString()
     .replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+read('style.css')+'</style>')
     .replace(/<script type="importmap">.*?<\/script>/,()=>'<script type="importmap">'+JSON.stringify({imports})+'</script>')

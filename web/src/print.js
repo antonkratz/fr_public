@@ -62,6 +62,9 @@ export function formatPrint(text,game) {
 
 export function printGeometry(lines,letters,flags,f) {
   const [,sx,sy,space,leading,radius]=f
+  // The older five-word Print record (Theta) predates the radius
+  // parameter and uses a single horizontal centering flag.
+  const align=f.length===5?flags&1:(flags>>8)&3
   const pos=[],uv=[],indices=[]
   let y=flags&2?sy/2:0
   for(const {line,center} of lines) {
@@ -69,7 +72,7 @@ export function printGeometry(lines,letters,flags,f) {
     const advance=g=>space+(g&&g.y1>g.y?sx*g.advance/(g.y1-g.y):0)
     const width=list=>list.reduce((sum,g)=>sum+advance(g),-space)
     let x=0
-    switch(flags>>8&3) {
+    switch(align) {
       case 1: x=center<0?-width(glyphs)/2:-width(glyphs.slice(0,center));break
       case 2: x=-width(glyphs);break
     }

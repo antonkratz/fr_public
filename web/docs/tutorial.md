@@ -191,7 +191,11 @@ Restore Count 8. For a ten-second loop, try 0.1 turns/s and 0.3 cycles/s. Multip
 
 Give each independently moving branch its own Transform. A Transform below Add moves the whole assembly. A Delay below Transform can supply the animation variable from a switch. The [door example](game-development.md#4-build-the-door) shows how.
 
-The slider displays at least 60 seconds and extends to the last scheduled event when the preview uses **Time** or a scheduled event. It stays hidden during gameplay and when previewing a game level. To inspect the motion of a switch-driven door, double-click its animated **Transform** above **Delay**.
+In an imported Demo, the slider covers the sequence. For example, open [Theta](../../werkkzeug3/data/theta/theta_final.k) and find **endscroller**. Its Event wraps a Viewport that contains the moving text. The event starts at beat 512 and ends at beat 592. At 138 BPM that is 3:43 to 4:17. Inside that viewport, **Time** runs from 0 to 1 over those 80 beats. Previewing the text's Transform alone removes that event context.
+
+To follow a shot in [Debris](../../werkkzeug3/data/debris/debris_9241_c.k), find **cam.debris.01**. The first input of the Viewport supplies the scene. The second supplies a Spline through ShakeEvent. Seek through the first 32 beats to see the camera follow the path. At beat 32 the next Event takes over.
+
+For ordinary operator previews the slider displays at least 60 seconds and extends to the last scheduled event when the preview uses **Time** or a scheduled event. It stays hidden during gameplay and when previewing a game level. To inspect the motion of a switch-driven door, double-click its animated **Transform** above **Delay**.
 
 The simple expression controls handle common waveforms. Open **Animation stack** for the complete instruction list. Saving a stack on a static operator preserves the instructions. The browser currently evaluates stacks on scene controls, cameras, lights, the viewport and supported image passes. It does not rebuild a mesh or bitmap every frame.
 

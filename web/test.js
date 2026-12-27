@@ -342,6 +342,8 @@ test('Print chooses switch branches, escapes separators and aligns variable-widt
   letters[65]={x:0,y:0,x1:.25,y1:.5,pre:-.125,advance:.25}
   letters[66]={x:.5,y:.5,x1:1,y1:1,pre:0,advance:.5}
   const geo=printGeometry(formatPrint('A%|B\nA',state),letters,0x102,[0,2,1,.25,.5,0])
+  const legacy=printGeometry(formatPrint('A%|B\nA',state),letters,0x13,[0,2,1,.25,.5])
+  assert.deepEqual(legacy.attributes.position.array,geo.attributes.position.array)
   assert.equal(geo.index.count,18)
   assert.deepEqual([...geo.attributes.position.array.slice(0,6)],[-1.5,.5,0,-.5,.5,0])
   assert.equal(geo.attributes.position.getX(4),.25)

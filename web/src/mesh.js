@@ -172,7 +172,7 @@ function select(item,{code,u,f}) {
 
 // Operate on indexed triangles. Share new edge points between neighboring
 // triangles, and add extrusion walls only along a selection's boundary.
-function topology(item,{code,u,f}) {
+function topology(item,{code,u,f},rings=1) {
   const {geo}=item,src=geo.index.array
   if(src.length>1800000) throw Error('Mesh refinement limit')
   const pos=geo.attributes.position,uv=geo.attributes.uv
@@ -240,20 +240,27 @@ function topology(item,{code,u,f}) {
     for(let k=0;k<3;k++) scale.setComponent(k,Math.sign(f[7+k])*Math.abs(f[7+k])**(1/count))
     rotation.set(...vector(f,10).multiplyScalar(tau/count).toArray(),'ZYX')
   }
-  if(code===0x9a||code===0x90) for(const i of copies.keys()) {
-    copies.set(i,points.length)
-    duplicate(i,i)
-    const v=points[i].clone().sub(center)
-    if(code===0x90) v.multiplyScalar(1-f[2]).addScaledVector(at(geo.attributes.normal,i),f[1])
-    else {
-      if((u[2]&6)===0||(u[2]&6)===6)
-        offset.copy(at(geo.attributes.normal,i)).multiply(vector(f,4)).divideScalar(u[3])
-      if(local) v.multiply(scale).applyEuler(rotation).add(offset)
-      else v.add(offset).multiply(scale).applyEuler(rotation)
+  // A directional extrusion can add all rings in one pass. Only the
+  // final ring carries the selected cap. The intermediate walls stay put.
+  if(copies.size*rings>1000000) throw Error('Mesh refinement limit')
+  if(code===0x9a||code===0x90) for(let ring=0;ring<rings;ring++) {
+    if(ring) newIds.clear()
+    for(const i of copies.keys()) {
+      const previous=copies.get(i)??i
+      copies.set(i,points.length)
+      duplicate(previous,previous)
+      const v=points[previous].clone().sub(center)
+      if(code===0x90) v.multiplyScalar(1-f[2]).addScaledVector(at(geo.attributes.normal,i),f[1])
+      else {
+        if((u[2]&6)===0||(u[2]&6)===6)
+          offset.copy(at(geo.attributes.normal,i)).multiply(vector(f,4)).divideScalar(u[3])
+        if(local) v.multiply(scale).applyEuler(rotation).add(offset)
+        else v.add(offset).multiply(scale).applyEuler(rotation)
+      }
+      points.push(v.add(center))
+      coords.push(coords[i].clone())
+      bits.push(bits[i])
     }
-    points.push(v.add(center))
-    coords.push(coords[i].clone())
-    bits.push(bits[i])
   }
   for(let i=0;i<src.length;i+=3) {
     const a=src[i],b=src[i+1],c=src[i+2],mask=item.faces?.[i/3]||0
@@ -279,8 +286,13 @@ function topology(item,{code,u,f}) {
       points[i]=old[i].clone().lerp(avg.divideScalar(neighbors.length),.375*f[1])
     }
   } else for(const [i,j] of edges.values()) {
-    if(ids) flags.set(edgeKey(ids[i],ids[copies.get(j)]),diagonal)
-    emit(i,j,copies.get(j),u[1]);emit(i,copies.get(j),copies.get(i),u[1])
+    let a=i,b=j
+    for(let ring=rings-1;ring>=0;ring--) {
+      const c=copies.get(j)-ring*copies.size,d=copies.get(i)-ring*copies.size
+      if(ids) flags.set(edgeKey(ids[a],ids[c]),diagonal)
+      emit(a,b,c,u[1]);emit(a,c,d,u[1])
+      a=d;b=c
+    }
   }
   const out=new T.BufferGeometry().setFromPoints(points)
   out.setIndex(indices)
@@ -397,6 +409,8 @@ export function modify(items,op,read) {
     item={...item,geo,m:new T.Matrix4()}
     if([0x87,0x90,0x93,0x9a,0xa3].includes(code)) {
       const count=code===0x87?u[2]:code===0x9a?u[3]:1
+      if(code===0x9a&&count>1&&count<=255&&[2,4].includes(u[2]&6)&&!(u[1]&u[0])&&!(u[2]&8))
+        return topology(item,op,count)
       if(count>8) throw Error('Too many mesh refinements')
       for(let j=0;j<count;j++) item=topology(item,op)
       return item

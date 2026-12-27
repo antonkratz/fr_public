@@ -1,11 +1,14 @@
 import * as T from 'three'
 import {OrbitControls} from './OrbitControls.js'
 import {mergeGeometries} from './BufferGeometryUtils.js'
+import {compile} from './geometry.js'
 import {bitmapReader,materialMap} from './bitmap.js'
 import {bitmapSize} from './font.js'
 import {formatPrint,printGeometry} from './print.js'
 import {createGame,direction,tick,fire} from './game.js'
-import {pose,updateScripts,zoneOrigin} from './runtime.js'
+import {chainLine} from './chains.js'
+import {animate} from './animation.js'
+import {rig,pose,updateScripts,zoneOrigin} from './runtime.js'
 import {effects} from './effects.js'
 import {compositor,lampGlow} from './post.js'
 import {applyCamera,cameraPose,demoCamera} from './camera.js'
@@ -79,9 +82,9 @@ function material20(op,stores) {
   return {code:0xd0,u,f,bitmaps,links:op.links,alphaSource:7,specular:op.u[2],intensity:flags&64?2:1}
 }
 
-export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=128) {
+export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=128,renderViewport) {
   const stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
-  const read = bitmapReader(doc,size,report)
+  const read = bitmapReader(doc,size,report,renderViewport)
   const cache = new Map()
   function texture(data,width,repeat,space,flags=2) {
     const map=new T.DataTexture(data,width,width)
@@ -121,7 +124,29 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
     passCache.set(key,result)
     return result
   }
-  return Object.assign(key=>passes(key)[0],{passes,pages:read.pages})
+  const captures=new Map(),bindings=new Map(),overlays=new Map()
+  function capture(name,map) {
+    captures.set(name,map)
+    for(const mat of bindings.get(name)||[]) mat.map=map
+  }
+  function layer(name,context) {
+    const op=stores.get(name)
+    if(op?.code!==0xd0||!op.program.length||!context.vars) return passes(name)[0]
+    // A Layer2D executes its linked material inside the event. Keep a
+    // neutral texture for the constant-colour multiplier.
+    if(!overlays.has(op)) {
+      const u=op.u.slice()
+      u[28]=0xffffffff
+      overlays.set(op,surface({...op,u}))
+    }
+    const mat=overlays.get(op)
+    const f=animate(op,context.vars,doc.splines,context.curve)
+    const u=new Uint32Array(f.buffer,f.byteOffset,f.length),color=u[28]
+    mat.color.setRGB((color>>16&255)/255,(color>>8&255)/255,(color&255)/255)
+    mat.opacity=(u[23]&15)===8?(color>>>24)/255:1
+    return mat
+  }
+  return Object.assign(key=>passes(key)[0],{passes,pages:read.pages,capture,layer})
   function surface(op,key=op) {
     if(cache.has(key)) return cache.get(key)
     if(op?.code===0xd3) op=material20(op,stores)
@@ -136,6 +161,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
     const color = new T.Color(glow?0xffbb79:tex?0xffffff:0x87909c)
     const mat = new T.MeshPhongMaterial({color,side:T.DoubleSide,shininess:24,specular:0x262320,
       emissive:color,emissiveIntensity:glow})
+    const rt=tex&&op.links.find(name=>stores.get(name)?.code===0x26)
     if(tex) {
       if(glyph) {
         const mask=read(glyph),pixels=tex.data.slice()
@@ -149,6 +175,11 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         mat.emissiveIntensity=1.25
       }
       mat.map=texture(tex.data,tex.width,tex.repeat,werk&&multi?T.NoColorSpace:T.SRGBColorSpace,tex.flags)
+      if(rt) {
+        if(!bindings.has(rt)) bindings.set(rt,new Set())
+        bindings.get(rt).add(mat)
+        mat.map=captures.get(rt)||mat.map
+      }
       mat.userData.renderPass=op.u[49]
       if(!glyph&&!multi) {
         const base=op.u[0]
@@ -159,6 +190,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         unlit.userData.renderPass=op.u[49]
         blend(unlit,base>>12&15)
         if(tex.envi) environment(unlit,tex.envi)
+        if(rt) bindings.get(rt).add(unlit)
         cache.set(key,unlit)
         return unlit
       }
@@ -219,6 +251,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         const plain=new T.MeshBasicMaterial({map:mat.map,side:mat.side,alphaTest:mat.alphaTest,toneMapped:false})
         plain.userData=mat.userData
         plain.enviPass=mat.enviPass
+        if(rt) bindings.get(rt).add(plain)
         cache.set(key,plain)
         return plain
       }
@@ -233,12 +266,33 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
 }
 
 // Batch by material and spatial cell so that distant rooms can be culled.
-function batches(items,material) {
+function batches(items,material,shared=false) {
   const group = new T.Group(), sets = new Map()
+  if(shared) {
+    // Keep the procedural mesh once, with one matrix per placement. This
+    // matters for city scenes with hundreds of copies of the same facade.
+    const copies=new Map(),single=[]
+    for(const item of items) if(item.geo&&!item.deform) {
+      const key=item.geo.id+'@'+(item.material?.id??item.material)
+      if(!copies.has(key)) copies.set(key,[])
+      copies.get(key).push(item)
+    }
+    for(const parts of copies.values()) {
+      if(parts.length<3) {single.push(...parts);continue}
+      const {geo,material:key}=parts[0]
+      for(const mat of material.passes(key)) for(const pass of [mat,mat.enviPass]) if(pass) {
+        const obj=new T.InstancedMesh(geo,pass,parts.length)
+        obj.renderOrder=pass.userData.renderPass||0
+        parts.forEach(({m},i)=>obj.setMatrixAt(i,m))
+        group.add(obj)
+      }
+    }
+    items=single
+  }
   for (const {geo,m,material:key,shadow} of items) if(geo) for(const mat of material.passes(key)) {
     const cell = place(m).divideScalar(24).floor().toArray().join()
     const colors=!!geo.attributes.color
-    const id = [mat.id,cell,Object.keys(geo.attributes).sort().join(),shadow].join('@')
+    const id = [mat.id,!!geo.index,cell,Object.keys(geo.attributes).sort().join(),shadow].join('@')
     if (!sets.has(id)) {
       const surface=colors?Object.assign(mat.clone(),{vertexColors:true}):mat
       // three.js does not copy shader callbacks when cloning a material.
@@ -317,7 +371,7 @@ export function visibleSectors(level,game,camera) {
   return visible
 }
 
-export function viewport(canvas,onFrame) {
+export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
   const gameOptions={projectSpeeds:new URLSearchParams(location.search).get('speed')==='project'}
   let gl,renderer
   if(new URLSearchParams(location.search).get('renderer')!=='cpu') {
@@ -396,7 +450,7 @@ export function viewport(canvas,onFrame) {
   }
   let stageNodes,collectibles,drawEffects,templates,material,post,layers=[],fonts,legacy,shadows,lamps,introMaterial
   function instance(items) {
-    if(!templates.has(items)) templates.set(items,batches(items,material))
+    if(!templates.has(items)) templates.set(items,batches(items,material,!!level.sequence))
     return templates.get(items).clone()
   }
   function makeGroups(nodes,parent) {
@@ -448,7 +502,7 @@ export function viewport(canvas,onFrame) {
     })
   }
   let freeCamera=false,playing=false, clock=0, paused=false, last=0, dirty=true, bitmap=false
-  let sequence,intro
+  let sequence,intro,stages=new Map()
   function clearShot() {
     if(intro?.scene) disposeScene(intro.scene)
   }
@@ -471,7 +525,16 @@ export function viewport(canvas,onFrame) {
     })
     for(const a of assets) a.dispose()
   }
+  function dropStage(stage) {
+    // Materials and textures are shared by all shots of the document.
+    stage.scene.traverse(obj=>{
+      if(obj.isInstancedMesh) obj.dispose()
+      obj.geometry?.dispose()
+    })
+  }
   function clear() {
+    for(const stage of stages.values()) {dropStage(stage);disposeScene(stage.scene)}
+    stages.clear()
     endIntro()
     if (!scene) return
     post?.dispose()
@@ -487,7 +550,7 @@ export function viewport(canvas,onFrame) {
     sequence=result.campaign&&!doc.custom&&introSequence(doc)
     legacy=!doc.custom&&(level.campaign||level.items.some(i=>i.slot))
     const vp=level.viewport?.code===0xf0&&level.authoredView?level.viewport:null
-    post=gl&&(level.post||vp?compositor(renderer,level,name=>material(name)):legacy?lampGlow(renderer):null)
+    post=null
     if(!gl) level.skipped.add('Canvas 2D uses simplified lighting and omits postprocessing and particle effects')
     scene=new T.Scene()
     scene.background=new T.Color(0x111720)
@@ -499,9 +562,11 @@ export function viewport(canvas,onFrame) {
     bitmap=!!preview
     shadows=gl&&legacy?shadowRenderer(renderer):null
     lamps=gl&&legacy?lampPositions(level.items,doc.names):null
-    material=surfaces(doc,result.skipped,legacy,shadows,lamps)
+    const renderViewport=gl?(op,n)=>renderBitmap(doc,op,n):undefined
+    material=surfaces(doc,result.skipped,legacy,shadows,lamps,128,renderViewport)
+    post=gl&&(level.sequence||level.post||vp?compositor(renderer,level,material):legacy?lampGlow(renderer):null)
     introMaterial=sequence&&surfaces(doc,result.skipped)
-    templates=new Map()
+    templates=new WeakMap()
     game=createGame(level,result.spawns[0]||{position:new V(),yaw:0})
     // A Print consumes the first material pass at the font bitmap's own
     // resolution. A reduced preview tile would destroy the small glyphs.
@@ -549,7 +614,7 @@ export function viewport(canvas,onFrame) {
         if(mat.enviPass) scene.add(Object.assign(new T.Mesh(sample,mat.enviPass),{renderOrder:mat.userData.renderPass||0}))
       }
     } else if(preview) {
-      const data=bitmapReader(doc,256,result.skipped)(preview)
+      const data=bitmapReader(doc,256,result.skipped,renderViewport)(preview)
       const map=new T.DataTexture(data,256,256)
       map.colorSpace=T.SRGBColorSpace
       map.needsUpdate=true
@@ -725,6 +790,154 @@ export function viewport(canvas,onFrame) {
     renderer.render(intro.scene,camera)
     onFrame({game,playing:false,intro:{text,opacity},clock:seconds,triangles:renderer.info.render.triangles,cpu:!gl})
   }
+  function buildStage(level) {
+    const scene=new T.Scene(),world=batches(level.items,material,true)
+    world.scale.z=-1
+    scene.add(world)
+    scene.background=new T.Color()
+    scene.fog=new T.Fog(0,16,4096)
+    const nodes=rig(level.items),groups=makeGroups(nodes,world)
+    const lamps=[],moving=[]
+    for(const node of nodes) if(node.item.chain) {
+      node.line=chainLine(material(node.item.control.links[0]))
+      world.add(node.line.mesh)
+    }
+    function inspect(items,parent) {
+      for(const item of items) {
+        if(item.light!==undefined) lamps.push({item,parent})
+        if(item.deform) {
+          const geo=item.geo.clone(),obj=new T.Mesh(geo,material(item.material))
+          obj.frustumCulled=false
+          obj.matrixAutoUpdate=false
+          world.add(obj)
+          moving.push({obj,item,parent})
+        }
+      }
+    }
+    inspect(level.items)
+    for(const node of nodes) {
+      if(node.item.animatedLight) lamps.push({item:node.item,parent:node})
+      inspect(node.item.children||[],node)
+    }
+    const ambient=new T.AmbientLight()
+    const pool=Array.from({length:Math.min(lamps.length,software?3:8)},()=>new T.PointLight())
+    scene.add(ambient,...pool)
+    const particles=level.systems.size||[...level.used].some(op=>op.code===0x63)
+      ?effects(world,level,instance,makeGroups,sync):null
+    return {scene,nodes,groups,ambient,lamps,pool,moving,particles,eye:new T.PerspectiveCamera()}
+  }
+  function updateStage(stage,shot,node,state,dt,aspect,first) {
+    const {scene,nodes,groups,ambient,pool,lamps,particles,eye}=stage
+    pose(nodes,shot,state,dt,null,node.vars,node.curve)
+    const frame=stage.frame=demoCamera(shot,{time:state.time,nodes},node)
+    eye.aspect=aspect
+    if(first) {
+      applyCamera(camera,frame,freeCamera)
+      eye.copy(camera)
+    } else applyCamera(eye,frame)
+    sync(nodes,groups,eye)
+    scene.background.setHex(frame.color)
+    if(frame.fog) {
+      scene.fog.color.setHex(frame.fog.color)
+      scene.fog.near=frame.fog.near
+      scene.fog.far=Math.max(frame.fog.far,frame.fog.near+.001)
+    }
+    ambient.color.setRGB(0,0,0)
+    let lit=false
+    stage.filters=[]
+    const markers=[]
+    for(const n of nodes) {
+      if(n.visible&&n.item.marker) markers[n.item.control.u[0]]=n.m
+      if(n.line) {
+        n.line.mesh.visible=n.visible
+        if(n.visible) n.line.update(n.chain,markers,eye,state.time)
+      }
+    }
+    for(const n of nodes) if(n.visible) {
+      if(n.ambient!==undefined) {ambient.color.add(new T.Color(n.ambient&0xffffff));lit=true}
+      if(n.filter) stage.filters.push(n.filter)
+    }
+    stage.filters.sort((a,b)=>a.u[0]-b.u[0])
+    if(!lit) ambient.color.setScalar(lamps.length ? .23 : 1)
+    const sources=[]
+    for(const {item,parent} of lamps) {
+      if(parent&&!parent.visible) continue
+      const p=item.animatedLight?parent:item
+      const pos=item.animatedLight?place(parent.m):place(item.m)
+      if(parent&&!item.animatedLight) pos.applyMatrix4(parent.m)
+      pos.z*=-1
+      sources.push({p,pos,distance:pos.distanceToSquared(eye.position)})
+    }
+    sources.sort((a,b)=>a.distance-b.distance)
+    pool.forEach((light,i)=>{
+      const source=sources[i]
+      if(!source) {light.intensity=0;return}
+      const {p,pos}=source
+      light.position.copy(pos)
+      light.color.setHex(p.light)
+      light.intensity=p.power*Math.PI
+      light.distance=p.range
+      light.decay=0
+    })
+    for(const {obj,item,parent} of stage.moving) {
+      obj.visible=!parent||parent.visible
+      if(!obj.visible) continue
+      obj.matrix.copy(item.m)
+      if(parent) obj.matrix.premultiply(parent.m)
+      obj.matrixWorldNeedsUpdate=true
+      const geo=obj.geometry
+      item.deform((parent?.vars||node.vars)[0][0],geo.attributes.position)
+      geo.attributes.position.needsUpdate=true
+      geo.computeVertexNormals()
+      geo.computeBoundingSphere()
+    }
+    if(particles) particles({...state,nodes},false,dt,eye)
+  }
+  // Bitmap_Render evaluates its viewport once with a fresh environment
+  // at time zero. Read back top to bottom like the other bitmap operators.
+  function renderBitmap(doc,op,n) {
+    if(op?.code!==0xf0) return
+    const shot=compile(doc,op,true)
+    for(const reason of shot.skipped) level.skipped.add(reason)
+    const stage=buildStage(shot),saved=renderer.getRenderTarget()
+    const target=new T.WebGLRenderTarget(n,n,{colorSpace:T.SRGBColorSpace})
+    try {
+      const state={time:0,switches:new Int32Array(256)}
+      updateStage(stage,shot,{vars:[[0,0,0,0]]},state,0,1,false)
+      renderer.setRenderTarget(target)
+      renderer.render(stage.scene,stage.eye)
+      const row=n*4,raw=new Uint8Array(n*row),pixels=new Uint8ClampedArray(raw.length)
+      renderer.readRenderTargetPixels(target,0,0,n,n,raw)
+      for(let i=0;i<n;i++) pixels.set(raw.subarray(i*row,(i+1)*row),(n-i-1)*row)
+      return pixels
+    } finally {
+      renderer.setRenderTarget(saved)
+      target.dispose()
+      dropStage(stage)
+    }
+  }
+  function drawSequence(dt) {
+    const program=level.sequence.frame(clock)
+    const next=new Map()
+    let triangles=0,first=true
+    for(const node of program.instances) {
+      const shot=node.scene,key=node.op.id+'@'+level.timeline.indexOf(node.event)
+      const stage=node.stage=stages.get(key)||buildStage(shot)
+      next.set(key,stage)
+      updateStage(stage,shot,node,game,dt,camera.aspect,first)
+      const {scene,eye,frame}=stage
+      if(!gl) {
+        renderer.render(scene,eye,frame,!first)
+        triangles+=renderer.info.render.triangles
+      }
+      first=false
+    }
+    for(const [key,stage] of stages) if(!next.has(key)) dropStage(stage)
+    stages=next
+    if(gl) triangles=post.draw(null,null,clock,null,program)
+    else if(first) {scene.background.setHex(0);renderer.render(scene,camera)}
+    onFrame({game,playing:false,clock,triangles,cpu:!gl,freeCamera})
+  }
   function draw(time) {
     const dt=Math.min(.15,(time-last)/1000)
     last=time
@@ -733,6 +946,19 @@ export function viewport(canvas,onFrame) {
     if(!scene || (!dirty && !playing && (paused || !(level.previewTime||stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
     dirty=false
     if(!paused) clock+=dt
+    if(level.sequence) {
+      const audio=paused?null:musicTime(),duration=level.sequence.duration
+      if(audio!==null) clock=duration?Math.min(audio,duration-.00001):audio
+      else if(duration&&clock>=duration) clock=paused?duration-.00001:clock%duration
+      game.time=clock
+      try {return drawSequence(paused?0:dt)}
+      catch(error) {
+        if(!onError) throw error
+        paused=true
+        onError(error)
+        return
+      }
+    }
     if(playing) {
       tick(game,level,keys,dt)
       camera.position.copy(flip(game.player))
@@ -892,6 +1118,7 @@ export function viewport(canvas,onFrame) {
     game.pitch=Math.max(-1.52,Math.min(1.52,game.pitch-e.movementY*(game.movement?.[24]??.0025)))
   })
   return {show,play,stop,reset,startIntro,captureCamera,setFreeCamera,get freeCamera(){return freeCamera},get hasIntro(){return !!sequence},get playing(){return playing},
+    get clock(){return clock},
     pause(value){paused=value;dirty=true},seek(t){clock=t;dirty=true},
     volumes(value){showVolumes=value;dirty=true},
     wire(value){world.traverse(obj=>{if(obj.material)obj.material.wireframe=value});dirty=true}}

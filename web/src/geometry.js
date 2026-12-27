@@ -1,7 +1,12 @@
 // Geometry operators adapted from genmesh.cpp and genscene.cpp.
 // Coordinates and rotations stay in Werk space until the renderer flips Z.
+import {cameraPath} from './paths.js'
+import {fontMesh} from './outline.js'
+import {makePipe,pipeSegments} from './pipe.js'
+import {boneChain,boneTrain,explode,water} from './deform.js'
+import {demoSequence} from './demo.js'
 import * as T from 'three'
-import {primitiveEdges,crease,rebuild,share,triangulate} from './crease.js'
+import {smoothAngle,primitiveEdges,crease,rebuild,share,triangulate} from './crease.js'
 import {srt} from './animation.js'
 import {bitmapReader,hash} from './bitmap.js'
 import {modify,meshOp,transfer} from './mesh.js'
@@ -149,7 +154,7 @@ function usesPreviewTime(items,timeline,used) {
   return false
 }
 
-export function compile(doc,root) {
+export function compile(doc,root,shot=false) {
   const source=doc.library||doc, stores = doc.library?new Map([...source.names,...doc.names]):source.names
   const campaign=!!stores.get('101') && (root===stores.get('101') || root===stores.get('5r2-scene-000') ||
     doc.ops.some(o=>o.store===stores.get('101')))
@@ -182,17 +187,20 @@ export function compile(doc,root) {
   // A shared input may feed both a creased and an ordinary branch.
   // Only build the logical edge graph for branches that need it.
   const edgeCache=new Map()
+  const counted=new WeakSet()
   let work = 0, vertexWork = 0, particleBudget=8192
   function visit(op,trackEdges=false) {
     if (!op) return []
-    if(op.code===0x8a||op.code===0x8b||[0x94,0xa1,0xa2,0xa9,0xaa].includes(op.code)||op.code===0x8c||op.code===0x12a) trackEdges=true
+    if(op.code===0x8a||op.code===0x8b||[0x94,0xa1,0xa2,0xa9,0xaa,0xac].includes(op.code)||op.code===0x8c||op.code===0x12a) trackEdges=true
     const results=trackEdges?edgeCache:cache
     if (results.has(op)) return results.get(op)
     if (active.has(op) || active.size>512) throw Error('Invalid link chain at #'+op.id)
     active.add(op)
     used.add(op)
     const result = evaluate(meshOp(op),trackEdges)
-    work += result.length+1
+    // Store, Load and Nop can all return the very same array.
+    work++
+    if(!counted.has(result)) {work+=result.length;counted.add(result)}
     if (work>3000000) throw Error('Scene is too large')
     active.delete(op)
     if (op.name || doc.custom) results.set(op,result)
@@ -215,6 +223,37 @@ export function compile(doc,root) {
         return visit(stores.get(links[0]),trackEdges)
       case 2: case 3: return first()
       case 0xd0: case 0xd1: case 0xd3: return []
+      case 0xd2: return all()
+      case 0xac: return first().map(i=>smoothAngle(i,f[0]))
+      case 0x12c: {
+        let input=inputs[0]
+        for(let i=0;input&&i<128&&[1,2,3].includes(input.code);i++)
+          input=input.code===1?stores.get(input.links[0]):input.inputs[0]
+        if(input?.code!==0x1a||!inputs[1]) return []
+        used.add(input)
+        const meshes=inputs.slice(1).map(o=>visit(o))
+        return makePipe(pipeSegments(source,input),meshes,meshes.map(bounds),op)
+      }
+      case 0x128: {
+        const items=first()
+        return boneChain(items,op,bounds(items))
+      }
+      case 0x129: {
+        const path=cameraPath(source,inputs[1],used)
+        return first().map(item=>boneTrain(item,path,op))
+      }
+      case 0x133: {
+        const geo=fontMesh(op)
+        if(!geo) {skipped.add(code);return []}
+        return primitive(geo)
+      }
+      case 0x134: return explode(first(),op,inputs[1]&&read(inputs[1]))
+      case 0x73: {
+        const input=inputs[0]
+        if(input) used.add(input)
+        return water(source,op,input)
+      }
+      case 0x117: return first().map(i=>i.geo?{...i,material:inputs[1]}:i)
       case 6: {
         const events=source.timeline?.filter(e=>!e.disabled&&(e.index===op.id||e.name&&e.name===op.name))||[]
         if(!events.length) return []
@@ -231,6 +270,7 @@ export function compile(doc,root) {
         post=pipeline(op)
         return viewport?visit(viewport):[]
       case 0xf0:
+        if(shot) {viewport=op;return first()}
         if(viewport&&viewport!==op) {
           layers.push({viewport:op,items:all()})
           return []
@@ -245,6 +285,10 @@ export function compile(doc,root) {
       }
       case 9: return inputs.map((input,index)=>part({control:op,index,children:visit(input)}))
       case 12: return [...all(),part({control:op,sample:op})]
+      case 0x6b: return [part({control:op,chain:true})]
+      case 0x184: return [part({control:op,ambient:true})]
+      case 0x182: return [part({control:op,marker:true,children:first()})]
+      case 0x74: case 0x75: return [part({control:op,filter:true})]
       case 0x61: return [part({control:op,print:true,children:all()})]
       case 13: case 18: return all()
       case 20: return [...all(),part({splash:op})]
@@ -431,7 +475,15 @@ export function compile(doc,root) {
         return first()
     }
   }
-  const items = visit(root)
+  // The editor's synthetic root combines the unconsumed tails.
+  const output=doc.custom&&root===doc.root&&root.inputs.length===1?root.inputs[0]:root
+  const sequence=!shot&&!campaign&&output&&demoSequence(doc,output,stores,used,op=>{
+    const scene=compile(doc,op,true)
+    for(const o of scene.used) used.add(o)
+    for(const reason of scene.skipped) skipped.add(reason)
+    return scene
+  })
+  const items = sequence?[]:visit(root)
   // Store 101 is the level only. The player executes the remaining inputs
   // of root_2's sequence after drawing the level, each with its own camera.
   if(campaign&&!viewport) {
@@ -478,10 +530,11 @@ export function compile(doc,root) {
   }
   if(settings&&!spawns.length) spawns.push({zone:0,position:vec(settings.f,29),yaw:0})
   spawns.sort((a,b)=>a.zone-b.zone)
-  const previewTime=!campaign&&!settings&&!spawns.length&&
+  const previewTime=!!sequence||!campaign&&!settings&&!spawns.length&&
     (usesPreviewTime(items,source.timeline,used)||layers.some(l=>usesPreviewTime(l.items,source.timeline,used)))
   const win=campaign?source.ops.find(o=>o.code===9 && o.u[0]===2 && o.inputs[0]?.code===11 && o.inputs[0].u[1]===4):null
-  const authoredView=!campaign&&(viewport?.code===0xf0||[...used].some(o=>o.code===0xc6||o.code===0x0f))
-  return {authoredView,items,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,previewTime,
-    viewport,post,layers,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
+  const authoredView=!!sequence||!campaign&&(viewport?.code===0xf0||[...used].some(o=>o.code===0xc6||o.code===0x0f))
+  const path=viewport?.code===0xf0&&cameraPath(source,viewport.inputs[1],used)
+  return {path,authoredView,items,solids,rooms,portals,shotOnly,extraRooms,spawns,skipped,used,settings,win,campaign,events,systems,previewTime,
+    sequence,viewport,post,layers,splines:source.splines,timeline:source.timeline,bpm:source.bpm}
 }

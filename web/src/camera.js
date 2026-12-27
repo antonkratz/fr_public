@@ -13,9 +13,11 @@ function pose(f) {
 
 // Master Camera sets GameCam, including its lens. Scene Camera writes only
 // CameraSpace and inherits the execution stack (genscene.cpp).
-export function demoCamera(level,game) {
+export function demoCamera(level,game,context) {
   const vp=level.viewport?.code===0xf0?level.viewport:null
-  const f=vp&&animate(vp,[Array(4).fill(game.time*(level.bpm||60)/60)],level.splines)
+  const beat=game.time*(level.bpm||60)/60
+  const vars=context?.vars||[Array(4).fill(beat)]
+  const f=vp&&animate(vp,vars,level.splines,context?.curve)
   const u=f&&new Uint32Array(f.buffer,f.byteOffset,f.length)
   const flags=u?u[1]:7
   const local=f?f.subarray(3,15):defaults
@@ -44,11 +46,13 @@ export function demoCamera(level,game) {
     }
     matrix.setPosition(forward.multiplyScalar(local[5]))
   }
+  const path=level.path&&level.path(vars[0][0],beat)
+  if(path) matrix=path.matrix
   const near=Math.max(.0001,lens[7])
   const rect=f?Array.from(f.subarray(20,24),clamp):[]
   return {
     matrix,flags,near,far:Math.max(near+.001,lens[6]),
-    centerX:lens[8],centerY:lens[9],zoomX:lens[10],zoomY:lens[11],
+    centerX:lens[8],centerY:lens[9],zoomX:lens[10]*(path?.zoom??1),zoomY:lens[11]*(path?.zoom??1),
     window:rect[2]>rect[0]&&rect[3]>rect[1]?rect:[0,0,1,1],
     stereo:flags&64?{distance:f[18],focal:Math.max(.01,f[19])}:null,
     size:u?u[0]:4,color:u?u[2]&0xffffff:0x111720,
