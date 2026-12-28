@@ -234,7 +234,10 @@ API(bitmap) sU64 *bitmap(int code,int x,int y) {
       out=Bitmap_Gradient(x,y,u[2],u[3],f[4],f[5],f[6],u[7]); break;
     case 0x35: out=Bitmap_Range(a,u[0],u[1],u[2]); break;
     case 0x36:
-      if(!f[1] || !f[2] || unsigned(u[8])>16 || (u[7]&15)>10) return nullptr;
+      if(unsigned(u[8])>16 || (u[7]&15)>10) return nullptr;
+      // Linear RotateMul skips a singular copy and continues with the next
+      // scale. Only the recursive mode needs each rotation as its next input.
+      if((u[7]&16) && (!f[1] || !f[2])) return nullptr;
       out=Bitmap_RotateMul(a,f[0],f[1],f[2],f[3],f[4],u[5],u[6],u[7],u[8],u[9]); break;
     case 0x37: out=Bitmap_Twirl(a,f[0],f[1],f[2],f[3],f[4],f[5],u[6]); break;
     case 0x3b: out=Bitmap_ColorBalance(a,vec(0),vec(3),vec(6)); break;

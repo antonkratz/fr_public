@@ -38,6 +38,8 @@ static void textures() {
   pixels(Bitmap_Wavelet(base(),0,2));
   pixels(Bitmap_Range(base(),3,a,b));
   pixels(Bitmap_RotateMul(base(),.125f,1,1,.5f,.5f,0,c,2,3,~0u));
+  pixels(Bitmap_RotateMul(base(),0,0,1,.5f,.5f,0,~0u,0,2,~0u));
+  pixels(Bitmap_RotateMul(base(),.125f,1,0,.5f,.5f,0,c,0,3,~0u));
   pixels(Bitmap_Twirl(base(),.125f,1,.75f,.75f,.5f,.5f,0));
   pixels(Bitmap_Sharpen(base(),2,.08f,.12f,1));
   pixels(Bitmap_ColorBalance(base(),{.2f,0,0},{0,.1f,0},{0,0,-.2f}));

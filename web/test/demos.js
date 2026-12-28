@@ -145,6 +145,16 @@ for(const suffix of ['','_c']) test('Debris 9241'+suffix+' switches city shots a
   assert.equal(city.event.name,'cam.code.05')
   assert.ok(city.scene.items.length>100000)
   assert.ok(new Set(city.scene.items.map(i=>i.geo)).size<3000)
+  // The renderer evaluates textures lazily. Compiling the shot alone missed
+  // the zero-scale RotateMul in the wall material's normal map.
+  const materials=new Set(city.scene.items.map(i=>demo.doc.names.get(i.material)))
+  const textures=new Set([...materials].filter(m=>m?.code===0xd3)
+    .flatMap(m=>materialInputs(m,demo.doc.names)).filter(Boolean))
+  const border=demo.doc.names.get('b.wall.border03')
+  assert.ok(textures.has(border))
+  const readCity=bitmapReader(demo.doc,128)
+  for(const input of textures) assert.equal(readCity(input).length,128*128*4)
+  assert.ok(new Set(readCity(border)).size>4,'wall normal map must contain surface detail')
   assert.equal(frame(64).instances[0].event.name,'cam.visuals.02')
   assert.equal(checkTimeline(demo),74)
 })
