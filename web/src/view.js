@@ -239,6 +239,13 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         unlit.userData.renderPass=op.u[49]
         unlit.userData.vertexMode=op.u[19]>>4&15
         blend(unlit,base>>12&15)
+        // A multiply pass can shade a coplanar surface with a different
+        // triangulation or instance transform. Allow for depth rounding
+        // without moving the depth written by the underlying geometry.
+        if((base&0x300)===0x200 && [3,4].includes(unlit.userData.blend)) {
+          unlit.polygonOffset=true
+          unlit.polygonOffsetUnits=-2
+        }
         // A blended depth writer can sit between two opaque Werk passes.
         // Keep custom blending but prevent Three from moving it past all
         // opaque geometry (e.g. the mask for a recessed window).
@@ -396,6 +403,7 @@ function batches(items,material,shared=false) {
     if (!sets.has(id)) {
       const surface=colors?Object.assign(mat.clone(),{vertexColors:true}):mat
       // three.js does not copy shader callbacks when cloning a material.
+      surface.onBeforeRender=mat.onBeforeRender
       surface.onBeforeCompile=mat.onBeforeCompile
       surface.customProgramCacheKey=mat.customProgramCacheKey
       surface.enviPass=mat.enviPass

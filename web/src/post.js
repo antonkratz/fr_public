@@ -46,6 +46,8 @@ export function lampGlow(renderer) {
 // One input texture per connected IPP branch. Keep render targets between
 // frames and release them when the editor switches to another graph.
 export function compositor(renderer,level,material) {
+  // Multisample only the 3D scene. Image filters consume resolved textures.
+  const sceneSamples=material.byteColor?Math.min(4,renderer.capabilities.maxSamples):0
   const identity=new T.Matrix3()
   const saved=new Map(),targets=[],quad=new T.PlaneGeometry(2,2),camera=new T.Camera()
   const mat=new T.ShaderMaterial({
@@ -195,10 +197,15 @@ export function compositor(renderer,level,material) {
       return renderer.info.render.triangles
     }
     let count=0
-    function target(scale=1,dimensions,viewport=false) {
+    function target(scale=1,dimensions,viewport=false,samples=0) {
       if(count>=32) throw Error('Too many simultaneous image passes')
       const t=targets[count]??=new T.WebGLRenderTarget(1,1,{type:!material.byteColor&&renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType})
       count++
+      // A different graph may reuse this slot for a filter instead of a scene.
+      if(t.samples!==samples) {
+        t.dispose()
+        t.samples=samples
+      }
       if(dimensions) t.setSize(...dimensions)
       else t.setSize(Math.max(1,Math.floor(size.x*scale)),Math.max(1,Math.floor(size.y*scale)))
       if(!viewport) {
@@ -212,7 +219,7 @@ export function compositor(renderer,level,material) {
     function renderEye(sign,scene,view,frame,previous,drawPasses) {
       const [left,top,right,bottom]=frame?.window||[0,0,1,1]
       const flags=frame?.flags??3
-      const t=target(1,sizes[frame?.size],!previous)
+      const t=target(1,sizes[frame?.size],!previous,sceneSamples)
       if(previous&&!(flags&1)) copy(previous,null,t)
       const x=Math.floor(t.width*left),y=Math.floor(t.height*(1-bottom))
       const w=Math.max(1,Math.round(t.width*(right-left))),h=Math.max(1,Math.round(t.height*(bottom-top)))

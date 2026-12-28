@@ -11,6 +11,8 @@ import * as T from 'three'
 import {legacyMaterial} from '/lighting.js'
 import {shadowRenderer} from '/shadows.js'
 import {material20} from '/material20.js'
+import {surfaces} from '/view.js'
+import {compositor} from '/post.js'
 
 const canvas=document.querySelector('canvas'),renderer=new T.WebGLRenderer({canvas,antialias:false,stencil:true,preserveDrawingBuffer:true})
 renderer.setSize(256,256,false)
@@ -88,9 +90,59 @@ function samplePass(pass) {
   return pixel(-1.3,-1)
 }
 const samePass=samplePass(0),laterPass=samplePass(8)
-const values={shadow,lit,moved,without,mirrored,inside,insideWithout,fourth,mixed,disabled,samePass,laterPass}
+
+// A multiply layer on a separately transformed wall can round one depth
+// step behind it. It must still shade the wall, but stay behind nearer objects.
+const surface=surfaces({version:14,names:new Map()},undefined,false,null,null,8,undefined,true)
+function solid(flags,color) {
+  const u=new Uint32Array(64)
+  u[0]=flags
+  u[9]=0x10
+  u[28]=color
+  return surface({code:0xd0,u,f:new Float32Array(u.buffer),inputs:[],links:[]})
+}
+renderer.outputColorSpace=T.LinearSRGBColorSpace
+const layers=new T.Scene(),eye=new T.OrthographicCamera(-1,1,1,-1,0,1)
+const plane=new T.PlaneGeometry(2,2),base=new T.Mesh(plane,solid(0x300,0xffffffff))
+const overlay=new T.Mesh(plane,solid(0x4200,0xff404040))
+base.position.z=-.375
+overlay.renderOrder=1
+layers.add(base,overlay)
+function shading(gap) {
+  overlay.position.z=base.position.z-gap
+  renderer.clear()
+  renderer.render(layers,eye)
+  return red(128)
+}
+function red(x) {
+  const gl=renderer.getContext(),rgba=new Uint8Array(4)
+  gl.readPixels(x,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba)
+  return rgba[0]
+}
+const flush=shading(0),rounded=shading(2**-24),hidden=shading(.01)
+
+// Centre a cutout edge on a pixel. Multisampling should give it partial
+// coverage while the solid and transparent regions remain unchanged.
+const mask=new T.DataTexture(new Uint8Array(16*4).fill(255,8*4),16,1)
+mask.minFilter=mask.magFilter=T.LinearFilter
+mask.needsUpdate=true
+const cutout=material20({u,f:new Float32Array(u.buffer),inputs:[],links:[,,, 'mask']},
+  new Map([['mask',mask]]),()=>mask)
+layers.remove(base,overlay)
+layers.background=new T.Color(0)
+const fence=new T.Mesh(plane,cutout)
+fence.position.set(1/256,0,-.5)
+layers.add(fence,new T.AmbientLight(0xffffff,1))
+const post=compositor(renderer,{},surface)
+post.draw(layers,eye,0,{size:2})
+const edge=[red(100),red(128),red(156)]
+renderer.render(layers,eye)
+const single=red(128)
+const values={shadow,lit,moved,without,mirrored,inside,insideWithout,fourth,mixed,disabled,samePass,laterPass,flush,rounded,hidden,edge,single}
 document.querySelector('pre').textContent=JSON.stringify(values)
-document.body.dataset.result=shadow<without/2 && lit>shadow*2 && moved>shadow*2 &&
+document.body.dataset.result=edge[0]===0 && edge[1]>0 && edge[1]<255 && edge[2]===255 && (single===0||single===255) &&
+  flush>0 && flush<hidden && rounded===flush && hidden===255 &&
+  shadow<without/2 && lit>shadow*2 && moved>shadow*2 &&
   mirrored<without/2 && inside<insideWithout/2 && fourth<without/2 &&
   mixed[0]>mixed[1]+10 && disabled>shadow*2 && laterPass>40 && samePass<laterPass/2?'pass':'fail'
 </script>

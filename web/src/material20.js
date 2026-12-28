@@ -38,6 +38,14 @@ export function material20(op,stores,readTexture,shadows) {
   mat.shininess=Math.max(.001,f[3])
   mat.userData.castShadow=!!(flags&16)
   mat.userData.werk20=true
+  // Bitmap previews can use the same material on a single-sample target.
+  if(maps[3]) mat.onBeforeRender=function(renderer) {
+    const coverage=renderer.getRenderTarget()?.samples>1
+    if(this.alphaToCoverage!==coverage) {
+      this.alphaToCoverage=coverage
+      this.needsUpdate=true
+    }
+  }
   mat.addEventListener('dispose',()=>{for(const map of maps) map?.dispose()})
   const mode=i=>u[8+i]>>16&15
   const key=[flags,!!shadows,maps.map(m=>+!!m).join(''),mode(1),mode(2),u[18]>>16].join('/')
@@ -66,10 +74,18 @@ export function material20(op,stores,readTexture,shadows) {
     shader.vertexShader='varying vec2 werkUV;\n'+shader.vertexShader.replace('#include <uv_vertex>','werkUV=uv;')
     shader.fragmentShader=declarations.join('\n')+'\n'+shader.fragmentShader.split('void main()')[0]+`
       void main() {
+        float coverage=1.;
         ${maps[3]?`
           float mask=${sample(3)}.a;
           ${flags&256?'mask=8.*pow(clamp(mask-burn,0.,1.),.390625);':''}
-          if(mask<=.5) discard;`:''}
+          #ifdef ALPHA_TO_COVERAGE
+            // Spread the original cutoff over one pixel at the mask edge.
+            float w=max(.0001,.5*fwidth(mask));
+            coverage=smoothstep(.5-w,.5+w,mask);
+          #else
+            if(mask<=.5) discard;
+          #endif
+          `:''}
         vec3 base=${maps[0]?sample(0)+'.rgb':'vec3(1.)'};
         ${layers.join('\n')}
         base=clamp(base,0.,1.);
@@ -111,7 +127,7 @@ export function material20(op,stores,readTexture,shadows) {
           vec3 D=normalize(${u[18]&0x20000?'surface':'N'});
           ${u[18]&0x10000?'D=inverseTransformDirection(reflect(eye,D),viewMatrix);':''}
           result+=texture2D(tex6,.5+vec2(.5,-.5)*D.xy).rgb*strength;`:''}
-        gl_FragColor=vec4(clamp(result,0.,1.),1.);
+        gl_FragColor=vec4(clamp(result,0.,1.),coverage);
       }`
   }
   return mat
