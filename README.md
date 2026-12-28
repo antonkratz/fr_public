@@ -1,3 +1,7 @@
+# Werkkzeug 3 for WebAssembly
+
+The `werkkzeug3-wasm` branch builds parts of the original C++ engine for the browser. See the [build instructions](web/README.md), [port and numerical tests](web/wasm/README.md) and [operator inventory](web/docs/operators.md).
+
 # Hi!
 
 This is it. Pretty much a history of Farbrausch tools 2001-2011. We've been

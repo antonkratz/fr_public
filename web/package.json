@@ -1,0 +1,17 @@
+{
+  "name": "werkkzeug3-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "coverage": "node build.js --coverage",
+    "build": "node build.js",
+    "start": "node build.js --serve",
+    "test:operators": "node build.js --operators && python3 wasm/build.py --native && node test/operators.js",
+    "test": "node build.js && python3 wasm/build.py --native && node test/operators.js && node test.js && npm run test:demos",
+    "test:demos": "node --max-old-space-size=768 test/demos.js",
+    "test:shadows": "node build.js && node test/shadows.js"
+  },
+  "dependencies": {
+    "three": "0.180.0"
+  }
+}
