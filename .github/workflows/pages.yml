@@ -1,0 +1,73 @@
+name: Deploy both Werkkzeug editors to GitHub Pages
+
+# Keep this file on both branches. GitHub reads push triggers from the branch
+# that received the push. Each deployment replaces the entire Pages site.
+on:
+  push:
+    branches: [werkkzeug3-web, werkkzeug3-wasm]
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/werkkzeug3-web
+          path: javascript
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/werkkzeug3-wasm
+          path: wasm
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build JavaScript editor
+        working-directory: javascript/web
+        run: |
+          npm ci
+          npm run build
+      - name: Build WebAssembly editor
+        working-directory: wasm/web
+        run: |
+          npm ci
+          python3 -m pip install --target .cache/compiler ziglang==0.13.0
+          ZIG="$PWD/.cache/compiler/ziglang/zig" npm run build
+      - name: Assemble and check the Pages site
+        run: |
+          mv javascript/web/dist site
+          mv wasm/web/dist site/wasm
+          for dir in site site/wasm; do
+            for file in index.html editor.js manifest.json project.k; do
+              test -s "$dir/$file"
+            done
+          done
+          node -e "new WebAssembly.Module(require('node:fs').readFileSync('site/wasm/werk.wasm'))"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
