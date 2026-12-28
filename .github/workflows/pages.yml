@@ -34,6 +34,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Install FFmpeg for V2 audio encoding
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Build JavaScript editor
         working-directory: javascript/web
         run: |
@@ -50,9 +54,13 @@ jobs:
           mv javascript/web/dist site
           mv wasm/web/dist site/wasm
           for dir in site site/wasm; do
-            for file in index.html editor.js manifest.json project.k; do
-              test -s "$dir/$file"
+            for file in index.html editor.js manifest.json project.k music.ogg effects.pcm debris.ogg theta.ogg; do
+              test -s "$dir/$file" || { echo "::error::Missing or empty $dir/$file"; exit 1; }
             done
+            jq -e '.music == true and
+              .tracks["debris.v2m"] == "debris.ogg" and
+              .tracks["debris_ost.v2m"] == "debris.ogg" and
+              .tracks["theta.ogg"] == "theta.ogg"' "$dir/manifest.json"
           done
           node -e "new WebAssembly.Module(require('node:fs').readFileSync('site/wasm/werk.wasm'))"
       - uses: actions/upload-pages-artifact@v4
