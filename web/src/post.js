@@ -51,7 +51,7 @@ export function compositor(renderer,level,material) {
   const identity=new T.Matrix3()
   const saved=new Map(),targets=[],quad=new T.PlaneGeometry(2,2),camera=new T.Camera()
   const mat=new T.ShaderMaterial({
-    depthTest:false,depthWrite:false,toneMapped:!!level.post,
+    depthTest:false,depthWrite:false,toneMapped:!!level.post&&!material.byteColor,
     uniforms:Object.fromEntries(['a','b','c','pixel','kind','mode','tint','gain','dark','light','offset','bias','center','radius','amount','steps','rect','uvRect','firstUV','secondUV','detailMode'].map(k=>[k,{value:k==='firstUV'||k==='secondUV'?identity:null}])),
     vertexShader:'varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader:`
@@ -128,7 +128,11 @@ export function compositor(renderer,level,material) {
           vec4 other=texture2D(b,v);
           y=(mode==8?mix(x,other.rgb,other.a):combine(x,other.rgb))*gain;
         }
-        if(kind==232) y=mix(texture2D(b,v).rgb,texture2D(c,v).rgb,x);
+        if(kind==232) {
+          // Exec_IPP_Mask uses input 2's luminance for both material passes.
+          float mask=clamp(dot(texture2D(c,v).rgb,vec3(64.,128.,64.)/255.),0.,1.);
+          y=mix(x,texture2D(b,v).rgb,mask);
+        }
         if(kind==233) {
           if(mode>=16) y=vec3(0.);
           vec2 q=(vec2(v.x,1.-v.y)-rect.xy)/rect.zw;

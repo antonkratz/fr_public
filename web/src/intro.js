@@ -18,9 +18,11 @@ function creditText(doc,event) {
 export function introSequence(doc) {
   const {timeline,names,bpm}=doc
   const logo=timeline?.find(e=>e.name==='event.logo')
-  if(!logo||!names.has('logo')||!bpm) return
+  if(!logo||!names.has(logo.name)||!bpm) return
   const offset=logo.stop-logo.start
-  const shots=[{event:logo,root:names.get('logo'),start:0,stop:offset}]
+  // Execute the event itself. Its input contains the viewport and the
+  // connected image operators, including shared branches.
+  const shots=[{event:logo,root:names.get(logo.name),start:0,stop:offset}]
   const end=timeline.find(e=>e.name==='dco.rest')?.start
   const credits=timeline.filter(e=>e.start<end&&e.name.startsWith('event.credits.'))
     .map(e=>({...e,text:creditText(doc,e)}))
@@ -38,15 +40,17 @@ export function introSequence(doc) {
 
 export function loadShot(sequence,shot) {
   const {doc}=sequence
-  const {items,viewport}=compile(doc,shot.root)
-  const camera=viewport||items.find(i=>i.camera)?.control
+  const level=compile(doc,shot.root)
+  if(level.sequence) return level
+  const {items}=level
+  const camera=items.find(i=>i.camera)?.control
   if(!camera) return
   return {items,frame(beat) {
     const time=beat-shot.start+shot.event.start
     const vars=eventVars(shot.event,time)
     const pose=animate(camera,vars,doc.splines)
-    const credit=!viewport&&sequence.credits.find(e=>time>=e.start&&time<e.stop)
+    const credit=sequence.credits.find(e=>time>=e.start&&time<e.stop)
     const opacity=credit?Math.min(1,time-credit.start,credit.stop-time):0
-    return {pose,zoom:viewport?pose[14]:1,text:credit?credit.text:'',opacity}
+    return {pose,text:credit?credit.text:'',opacity}
   }}
 }

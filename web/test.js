@@ -16,6 +16,7 @@ import {bitmapReader,materialMap,bitmapFile} from './src/bitmap.js'
 import {formatPrint,printGeometry} from './src/print.js'
 import {softwareRenderer} from './src/software.js'
 import {colorBytes,updateLights,lampPositions} from './src/lighting.js'
+import {legacyMesh} from './src/core.js'
 import {introSequence,loadShot} from './src/intro.js'
 import {effects} from './src/effects.js'
 
@@ -146,7 +147,19 @@ test('logo and attract cameras follow the project timeline and credit events',()
     ['event.logo','cam16','cam29','cam40','cam32','cam30','cam38','cam09','cam39'])
   assert.equal(sequence.shots.at(-1).stop,160)
   assert.equal(sequence.credits.length,9)
-  for(const shot of sequence.shots) {
+  const [opening,...cameras]=sequence.shots
+  const logo=loadShot(sequence,opening)
+  const first=logo.sequence.frame(0),middle=logo.sequence.frame(8*60/doc.bpm)
+  assert.equal(first.outputs[0].op.code,0xe8) // IPP Mask
+  assert.equal(first.instances.length,1)
+  const view=first.instances[0]
+  assert.equal(view.scene.items.filter(i=>i.geo).length,11)
+  assert.equal(view.scene.items.filter(i=>i.light!==undefined).length,2)
+  assert.equal(view.scene.viewport,view.op)
+  assert.notDeepEqual(demoCamera(view.scene,{time:0,nodes:[]},view).matrix.elements,
+    demoCamera(view.scene,{time:8*60/doc.bpm,nodes:[]},middle.instances[0]).matrix.elements)
+  assert.equal(logo.sequence.frame(16*60/doc.bpm).instances.length,0)
+  for(const shot of cameras) {
     const {items,frame}=loadShot(sequence,shot)
     assert.ok(items.some(i=>i.geo))
     const a=frame(shot.start),b=frame((shot.start+shot.stop)/2)
@@ -156,6 +169,38 @@ test('logo and attract cameras follow the project timeline and credit events',()
       assert.match(b.text,/\.kkrieger/)
     }
   }
+})
+
+test('a whole-mesh MatLink preserves native displacement, polygon selection and the original texture orientation',()=>{
+  // Supply asymmetric embedded coverage so the test also runs without a
+  // browser font. The original graph displaces a grid then cuts away faces.
+  const n=128,bytes=new Uint8Array(8+n*n)
+  bytes.set([3,0,n,0,n,0,64,0])
+  for(let y=24;y<90;y++) bytes.fill(7,8+y*n+16,8+y*n+48)
+  const text=doc.ops.find(o=>o.code===0x31&&o.text[0]==='k')
+  const flat=text.inputs[0]
+  const u=text.u.slice()
+  u[5]=128
+  const glyph={...text,u,bytes,inputs:[{...flat,u:Uint32Array.of(7,7,0xff000000)}]}
+  const names=new Map(doc.names).set('r.kkrieger.k',glyph)
+  const d={...doc,names}
+  const root=names.get('o.logo.k01')
+  const chain=[]
+  let op=root.inputs[0]
+  while(op.code!==0x96) {chain.unshift(op);op=op.inputs[0]}
+  const reference=legacyMesh(op.inputs[0],false,chain,bitmapReader(d,n))
+  const [item]=compile(d,root).items
+  assert.equal(item.material,op.links[0])
+  assert.ok(reference.geo.index.count>0)
+  assert.deepEqual(item.geo.index.array,reference.geo.index.array)
+  assert.deepEqual(item.geo.attributes.position.array,reference.geo.attributes.position.array)
+  const paint=surfaces(d,new Set(),false,null,null,null,undefined,true)
+  const ink=paint('mat.letter.k')
+  assert.equal(ink.userData.blend,2)
+  assert.equal(ink.map.image.width,n)
+  const pixel=x=>ink.map.image.data[4*(50*n+x)]
+  assert.equal(pixel(24),255)
+  assert.equal(pixel(n-1-24),0)
 })
 
 test('campaign movement uses the alternate project speeds without editing the document',()=>{

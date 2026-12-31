@@ -1,6 +1,7 @@
 // Geometry operators adapted from genmesh.cpp and genscene.cpp.
 // Coordinates and rotations stay in Werk space until the renderer flips Z.
 import {cameraPath} from './paths.js'
+import {bitmapSize} from './font.js'
 import {fontMesh} from './outline.js'
 import {makePipe,pipeSegments} from './pipe.js'
 import {boneChain,boneTrain,explode,water} from './deform.js'
@@ -162,6 +163,13 @@ export function compile(doc,root,shot=false) {
   if(campaign&&!settings) settings=source.ops.findLast(o=>o.code===16&&o.u[32])
   const cache = new Map(), active = new Set(), skipped = new Set(), used = new Set()
   const read=bitmapReader(doc,64,skipped)
+  const displacementReaders=new Map([[64,read]])
+  function readHeight(op) {
+    const [w,h]=bitmapSize(op,stores,64)
+    const size=Math.max(w,h)
+    if(!displacementReaders.has(size)) displacementReaders.set(size,bitmapReader(doc,size,skipped))
+    return displacementReaders.get(size)(op)
+  }
   const layers=[]
   let viewport,post
   // Image processing graphs can reuse one viewport on several branches.
@@ -201,13 +209,23 @@ export function compile(doc,root,shot=false) {
     const chain=[],links=[]
     const legacy=legacyModifiers.has(op.code)
     const operations=legacy?legacyModifiers:modifiers
+    let materialLink
     // A named reference does not end a polygon chain. Preserve the original
     // edge loops through Store, Load and Nop unless a variable is written.
     while(operations.has(base?.code) && chain.length+links.length<512) {
       chain.push(base)
       base=base.inputs[0]
-      while(base && base.code>=1 && base.code<=3 && chain.length+links.length<512) {
+      while(base && chain.length+links.length<512) {
         if(base.program?.some(a=>a.byte>=128&&a.byte<144)) break
+        // A whole-mesh MatLink changes the draw material, not the mesh.
+        // Keep the polygon loops intact for Displace, Select and Delete.
+        if(legacy && base.code===0x96 && !base.u[0]) {
+          materialLink??=base
+          links.push(base)
+          base=base.inputs[0]
+          continue
+        }
+        if(base.code<1||base.code>3) break
         links.push(base)
         if(base.code===1)
           base=base.store || (doc.custom&&doc.ops[base.id]===base ? base.inputs[0] : stores.get(base.links[0]))
@@ -221,7 +239,11 @@ export function compile(doc,root,shot=false) {
       used.add(base)
       for(const link of links) used.add(link)
       for(const node of chain) used.add(node)
-      const item=legacyMesh(base,trackEdges,chain.reverse(),read)
+      const item=legacyMesh(base,trackEdges,chain.reverse(),readHeight)
+      if(materialLink) {
+        item.material=materialLink.links[0]
+        item.pass=materialLink.u[1]||0
+      }
       vertexWork+=item.geo.attributes.position.count
       if(vertexWork>2000000) throw Error('Too many vertices')
       result=[part(item)]

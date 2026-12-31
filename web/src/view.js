@@ -85,11 +85,15 @@ function preview20(op,stores) {
 
 export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=128,renderViewport,byteColor=false) {
   const stores=doc.library?new Map([...doc.library.names,...doc.names]):doc.names
+  // A null preview size keeps a material's maps at the authored resolution.
+  const native=size===null
+  size??=128
   const read = bitmapReader(doc,size,report,renderViewport)
   const readers=new Map([[size,read]])
   // Dots stores a density per 4096 pixels. Downscaling its source
   // before evaluation removes most of the individual dots.
   function colorResolution(source) {
+    if(native) return Math.max(...bitmapSize(source,stores,size))
     if(!byteColor) return size
     for(let i=0;i<128&&source&&[1,2,3].includes(source.code);i++)
       source=source.store||source.inputs[0]||stores.get(source.links[0])
@@ -197,13 +201,10 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
       [32,48,64].includes(op.u[12])&&stores.has(op.links[0])&&stores.has(op.links[1])
     const source=stores.get(op?.links?.[0]),width=colorResolution(source)
     if(!readers.has(width)) readers.set(width,bitmapReader(doc,width,report,renderViewport))
-    const readColor=readers.get(width)
-    const tex=dynamic?{data:readColor(source),width,repeat:1,flags:op.u[4]}:
-      op?.code===0xd0&&materialMap(op,stores,readColor,width,byteColor&&!op.links[1])
-    // The title's letter planes use separate distorted glyphs as cutout masks.
-    const letter=tex&&tex.width===size&&op.links[0]?.match(/^[rt]\.kkrieger\.([krieg]2?)(?:back01)?$/)
-    const glyph=letter&&stores.get('r.kkrieger.'+letter[1])
-    const werk=(legacy||byteColor)&&op?.code===0xd0&&!glyph
+    const size=width,read=readers.get(width)
+    const tex=dynamic?{data:read(source),width,repeat:1,flags:op.u[4]}:
+      op?.code===0xd0&&materialMap(op,stores,read,width,byteColor&&!op.links[1])
+    const werk=(legacy||byteColor)&&op?.code===0xd0
     const flags=op?.u[48]||0
     const multi=!!(flags&0x1e)
     const glow = !tex&&!legacy&&typeof key==='string'&&key.includes('glow')?1.5:0
@@ -212,17 +213,6 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
       emissive:color,emissiveIntensity:glow})
     const rt=tex&&op.links.find(name=>stores.get(name)?.code===0x26)
     if(tex) {
-      if(glyph) {
-        const mask=read(glyph),pixels=tex.data.slice()
-        for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
-          const i=(y*size+x)*4,j=(y*size+size-1-x)*4
-          for(let c=0;c<3;c++) pixels[i+c]=Math.max(115-c*18,tex.data[j+c])
-          pixels[i+3]=mask[j]
-        }
-        tex.data=pixels
-        mat.alphaTest=.45
-        mat.emissiveIntensity=1.25
-      }
       mat.map=texture(tex.data,tex.width,tex.repeat,byteColor||werk&&multi?T.NoColorSpace:T.SRGBColorSpace,tex.flags)
       if(rt) {
         if(!bindings.has(rt)) bindings.set(rt,new Set())
@@ -230,7 +220,7 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         mat.map=captures.get(rt)||mat.map
       }
       mat.userData.renderPass=op.u[49]
-      if(!glyph&&!multi) {
+      if(!multi) {
         const base=op.u[0]
         const unlit=new T.MeshBasicMaterial({map:mat.map,toneMapped:false,fog:!!(base&64),
           side:base&2?T.DoubleSide:base&4?T.BackSide:T.FrontSide,
@@ -279,28 +269,26 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
         cache.set(key,unlit)
         return unlit
       }
-      if(!glyph) {
-        if(!legacy&&!(op.u[0]&2)) mat.side=T.FrontSide
-        if(flags&0x400) mat.alphaTest=129/255
-        mat.specular.setScalar(flags&0x200?(op.u[52]>>>24)/255:0)
-        if(op.specular!==undefined&&(flags&512)) mat.specular.setHex(op.specular&0xffffff)
-        mat.shininess=Math.max(1,op.f[51]||32)
-        mat.userData.castShadow=!!(flags&4)
-        const envi=(flags&16)&&(op.bitmaps?.[6]||stores.get(op.links[6]))
-        if(envi) {
-          const scale=(op.u[58]&0x3000)===0x1000?op.f[62]:1
-          const map=texture(read(envi),size,scale,T.SRGBColorSpace,op.u[58])
-          const pass=new T.MeshBasicMaterial({map,side:mat.side,depthWrite:false,depthFunc:T.EqualDepth,
-            toneMapped:false,fog:false,transparent:true,forceSinglePass:true})
-          pass.userData.renderPass=op.u[49]
-          if(!(flags&0x8000)) blend(pass,2)
-          if((flags&0x4000)&&stores.has(op.links[0])) {
-            const scale=(op.u[4]&0x3000)===0x1000?op.f[24]:1
-            pass.alphaMap=texture(read(stores.get(op.links[0])),size,scale,T.NoColorSpace,op.u[4])
-          }
-          environment(pass,flags&256?1:2)
-          mat.enviPass=pass
+      if(!legacy&&!(op.u[0]&2)) mat.side=T.FrontSide
+      if(flags&0x400) mat.alphaTest=129/255
+      mat.specular.setScalar(flags&0x200?(op.u[52]>>>24)/255:0)
+      if(op.specular!==undefined&&(flags&512)) mat.specular.setHex(op.specular&0xffffff)
+      mat.shininess=Math.max(1,op.f[51]||32)
+      mat.userData.castShadow=!!(flags&4)
+      const envi=(flags&16)&&(op.bitmaps?.[6]||stores.get(op.links[6]))
+      if(envi) {
+        const scale=(op.u[58]&0x3000)===0x1000?op.f[62]:1
+        const map=texture(read(envi),size,scale,T.SRGBColorSpace,op.u[58])
+        const pass=new T.MeshBasicMaterial({map,side:mat.side,depthWrite:false,depthFunc:T.EqualDepth,
+          toneMapped:false,fog:false,transparent:true,forceSinglePass:true})
+        pass.userData.renderPass=op.u[49]
+        if(!(flags&0x8000)) blend(pass,2)
+        if((flags&0x4000)&&stores.has(op.links[0])) {
+          const scale=(op.u[4]&0x3000)===0x1000?op.f[24]:1
+          pass.alphaMap=texture(read(stores.get(op.links[0])),size,scale,T.NoColorSpace,op.u[4])
         }
+        environment(pass,flags&256?1:2)
+        mat.enviPass=pass
       }
       const normal=op.bitmaps?.[4]||stores.get(op.links[4]),detail=op.bitmaps?.[5]
       if(normal||detail) {
@@ -331,9 +319,9 @@ export function surfaces(doc,report,legacy=false,shadows=null,lamps=null,size=12
           mat.specularMap=texture(spec,size,scale,T.NoColorSpace,op.u[index])
         }
       }
-      if(glow||glyph) mat.emissiveMap=mat.map
+      if(glow) mat.emissiveMap=mat.map
     }
-    if(!legacy && !byteColor && tex && !glyph) {
+    if(!legacy && !byteColor && tex) {
       if(flags&2) {
         mat.color.setHex(op.u[52]&0xffffff).multiplyScalar(op.intensity||1)
         mat.emissive.setHex(op.u[53]&0xffffff)
@@ -644,6 +632,12 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
   let sequence,intro,previousFrame=-1,stages=new Map()
   function clearShot() {
     if(intro?.scene) disposeScene(intro.scene)
+    if(intro?.demo) {
+      intro.demo.post?.dispose()
+      for(const stage of stages.values()) {dropStage(stage);disposeScene(stage.scene)}
+      stages.clear()
+      intro.demo=null
+    }
   }
   function endIntro() {
     clearShot()
@@ -899,9 +893,8 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     intro={spawn}
     canvas.focus()
   }
-  function drawIntro(time) {
-    intro.start??=time
-    const seconds=(time-intro.start)/1000,beat=seconds*sequence.bpm/60
+  function drawIntro(time,dt) {
+    const seconds=Math.max(0,time-(intro.start??time))/1000,beat=seconds*sequence.bpm/60
     const shot=sequence.shots.find(s=>s.start<=beat&&beat<s.stop)
     if(!shot) return play(intro.spawn)
     if(shot!==intro.shot) {
@@ -913,28 +906,40 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
         console.warn('Could not load intro shot',shot.event.name,error)
       }
       if(!data) return play(intro.spawn)
-      const stage=new T.Scene()
-      stage.background=new T.Color(0x080a0f)
-      const objects=batches(data.items,introMaterial)
-      objects.scale.z=-1
-      stage.add(objects,new T.HemisphereLight(0xfff4e4,0x938391,1.2))
-      for(const item of data.items) if(item.light!==undefined) {
-        const light=new T.PointLight(item.light,item.power*42,item.range,1.6)
-        light.position.copy(flip(place(item.m)))
-        stage.add(light)
+      if(data.sequence) {
+        const materials=surfaces(sequence.doc,level.skipped,false,null,null,null,undefined,!!gl)
+        intro.demo={level:data,material:materials,post:gl&&compositor(renderer,data,materials)}
+        intro.shot=shot
+      } else {
+        const stage=new T.Scene()
+        stage.background=new T.Color(0x080a0f)
+        const objects=batches(data.items,introMaterial)
+        objects.scale.z=-1
+        stage.add(objects,new T.HemisphereLight(0xfff4e4,0x938391,1.2))
+        for(const item of data.items) if(item.light!==undefined) {
+          const light=new T.PointLight(item.light,item.power*42,item.range,1.6)
+          light.position.copy(flip(place(item.m)))
+          stage.add(light)
+        }
+        Object.assign(intro,{shot,scene:stage,frame:data.frame})
       }
-      Object.assign(intro,{shot,scene:stage,frame:data.frame})
     }
-    const {pose:f,zoom,text,opacity}=intro.frame(beat)
+    if(intro.demo) {
+      const time=(beat-shot.start+shot.event.start)*60/sequence.bpm
+      const triangles=renderSequence(intro.demo,time,dt)
+      onFrame({game,playing:false,intro:{},clock:seconds,triangles,cpu:!gl})
+      return
+    }
+    const {pose:f,text,opacity}=intro.frame(beat)
     camera.position.set(f[6],f[7],-f[8])
     camera.rotation.set(-tau*f[3],-tau*f[4],tau*f[5],'ZYX')
-    camera.fov=360/Math.PI*Math.atan(1/(zoom||1))
+    camera.fov=90
     camera.far=2000
     camera.updateProjectionMatrix()
     renderer.render(intro.scene,camera)
     onFrame({game,playing:false,intro:{text,opacity},clock:seconds,triangles:renderer.info.render.triangles,cpu:!gl})
   }
-  function buildStage(level) {
+  function buildStage(level,material) {
     const scene=new T.Scene(),world=batches(level.items,material,true)
     world.scale.z=-1
     scene.add(world)
@@ -970,13 +975,13 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     scene.add(ambient,...pool)
     const particles=level.systems.size||[...level.used].some(op=>op.code===0x63)
       ?effects(world,level,instance,makeGroups,sync,material):null
-    const stage={scene,nodes,groups,ambient,lamps,pool,moving,particles,eye:new T.PerspectiveCamera()}
+    const stage={scene,nodes,groups,ambient,lamps,pool,moving,particles,material,eye:new T.PerspectiveCamera()}
     if(shadows) stage.drawPasses=(view,target,flags)=>
       shadows.drawPasses(scene,view,pool,stage.sources,target,flags)
     return stage
   }
   function updateStage(stage,shot,node,state,dt,aspect,first) {
-    const {scene,nodes,groups,ambient,pool,lamps,particles,eye}=stage
+    const {scene,nodes,groups,ambient,pool,lamps,particles,eye,material}=stage
     pose(nodes,shot,state,dt,null,node.vars,node.curve)
     const frame=stage.frame=demoCamera(shot,{time:state.time,nodes},node)
     eye.aspect=aspect
@@ -1054,7 +1059,7 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     if(op?.code!==0xf0) return
     const shot=compile(doc,op,true)
     for(const reason of shot.skipped) level.skipped.add(reason)
-    const stage=buildStage(shot),saved=renderer.getRenderTarget()
+    const stage=buildStage(shot,material),saved=renderer.getRenderTarget()
     const target=new T.WebGLRenderTarget(n,n,{colorSpace:material.byteColor?T.NoColorSpace:T.SRGBColorSpace})
     try {
       const state={time:0,switches:new Int32Array(256)}
@@ -1071,16 +1076,16 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
       dropStage(stage)
     }
   }
-  function drawSequence(dt) {
-    const program=level.sequence.frame(clock,gl?previousFrame:clock)
+  function renderSequence({level,material,post},clock,dt,previous=clock) {
+    const program=level.sequence.frame(clock,gl?previous:clock)
     const next=new Map()
     let triangles=0,first=true
     for(const node of program.instances) {
       const shot=node.scene,key=node.op.id+'@'+level.timeline.indexOf(node.event)
-      const stage=node.stage=stages.get(key)||buildStage(shot)
+      const stage=node.stage=stages.get(key)||buildStage(shot,material)
       next.set(key,stage)
       const replay=node.time!==clock
-      updateStage(stage,shot,node,replay?{...game,time:node.time}:game,dt,camera.aspect,first&&!replay)
+      updateStage(stage,shot,node,replay||intro?{...game,time:node.time}:game,dt,camera.aspect,first&&!replay&&!intro)
       const {scene,eye,frame}=stage
       if(!gl) {
         renderer.render(scene,eye,frame,!first)
@@ -1092,6 +1097,10 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     stages=next
     if(gl) triangles=post.draw(null,null,clock,null,program)
     else if(first) {scene.background.setHex(0);renderer.render(scene,camera)}
+    return triangles
+  }
+  function drawSequence(dt) {
+    const triangles=renderSequence({level,material,post},clock,dt,previousFrame)
     previousFrame=clock
     onFrame({game,playing:false,clock,triangles,cpu:!gl,freeCamera})
   }
@@ -1099,7 +1108,13 @@ export function viewport(canvas,onFrame,musicTime=()=>null,onError) {
     const dt=Math.min(.15,(time-last)/1000)
     last=time
     overlay.style.display=showVolumes&&!intro&&!bitmap?'block':'none'
-    if(intro) return drawIntro(time)
+    if(intro) {
+      drawIntro(time,dt)
+      // Building the first meshes and images can take several seconds.
+      // Start the clock only once the first frame has been submitted.
+      if(intro) intro.start??=performance.now()
+      return
+    }
     if(!scene || (!dirty && !playing && (paused || !(level.previewTime||stageNodes.length+collectibles.length||level.items.some(i=>i.emitter))))) return
     dirty=false
     if(!paused) clock+=dt
